@@ -186,6 +186,16 @@ class CapitolTradesTracker:
         amount_str = data.get("amount", "")
         amount_low, amount_high = self._parse_amount_range(amount_str)
 
+        # Parse actual dates from API
+        filed_date = self._parse_date(data.get("filedDate")) or datetime.now(timezone.utc)
+        trade_date = self._parse_date(data.get("txDate")) or datetime.now(timezone.utc)
+
+        # Skip stale trades (filed more than 7 days ago — info likely priced in)
+        days_since_filing = (datetime.now(timezone.utc) - filed_date).days
+        if days_since_filing > 7:
+            logger.debug(f"Skipping stale trade from {trade.politician if 'trade' in dir() else 'unknown'}: filed {days_since_filing} days ago")
+            return None
+
         return PoliticianTrade(
             politician=politician_data.get("firstName", "") + " " + politician_data.get("lastName", ""),
             party=politician_data.get("party", ""),
@@ -196,10 +206,23 @@ class CapitolTradesTracker:
             trade_type=data.get("txType", "").lower(),
             amount_low=amount_low,
             amount_high=amount_high,
-            filed_date=datetime.now(timezone.utc),
-            trade_date=datetime.now(timezone.utc),
+            filed_date=filed_date,
+            trade_date=trade_date,
             sector=asset_data.get("sector", ""),
         )
+
+    @staticmethod
+    def _parse_date(date_str: Optional[str]) -> Optional[datetime]:
+        """Parse date string from API."""
+        if not date_str:
+            return None
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%m/%d/%Y"):
+            try:
+                dt = datetime.strptime(date_str, fmt)
+                return dt.replace(tzinfo=timezone.utc)
+            except (ValueError, TypeError):
+                continue
+        return None
 
     def _parse_amount_range(self, amount_str: str) -> tuple[float, float]:
         """Parse amount ranges like '$1,001 - $15,000'."""

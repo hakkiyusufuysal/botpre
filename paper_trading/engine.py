@@ -199,6 +199,17 @@ class PaperTradingEngine:
         keywords: Optional[list[str]] = None,
     ) -> Optional[Position]:
         """Open a paper trading position."""
+        # Input validation
+        if side not in ("YES", "NO"):
+            logger.error(f"Invalid side: {side}. Must be 'YES' or 'NO'")
+            return None
+        if price <= 0 or price >= 1.0:
+            logger.error(f"Invalid price: {price}. Must be between 0 and 1")
+            return None
+        if amount <= 0:
+            logger.error(f"Invalid amount: {amount}. Must be positive")
+            return None
+
         if amount > self.balance:
             logger.warning(f"Insufficient balance: need ${amount:.2f}, have ${self.balance:.2f}")
             return None

@@ -17,17 +17,25 @@ Usage:
 import argparse
 import asyncio
 import logging
+import os
+import signal as signal_module
 import sys
 from datetime import datetime, timezone
 
 from config.settings import DEFAULT_CONFIG, get_api_keys
 from dataflows.twitter import TweetMonitor, TweetSentimentAnalyzer, TweetSignal, SignalDirection
 from dataflows.twitter.scraper import Tweet
+from dataflows.twitter.multi_source import ResilientTweetFetcher
 from dataflows.capitol_trades import CapitolTradesTracker
 from dataflows.news import GeopoliticalMonitor
 from dataflows.polymarket import PolymarketClient, Market
+from dataflows.sentiment import CrossPlatformSentiment
 from signals.combiner import SignalCombiner, Signal, TradeDecision, TradeAction, OpenPositionInfo
 from signals.attribution import PerformanceAttribution
+from signals.risk_manager import (
+    MarketRegime, VolatilityTracker, DrawdownRecovery,
+    PositionScaler, check_orderbook_depth,
+)
 from paper_trading import PaperTradingEngine
 
 # Setup logging
@@ -81,6 +89,18 @@ class PolyTrader:
             db_path=self.config["paper_trading"]["db_path"],
         )
 
+        # === Advanced Risk ===
+        self.regime = MarketRegime()
+        self.volatility = VolatilityTracker()
+        self.drawdown = DrawdownRecovery(self.paper_engine.initial_balance)
+        self.scaler = PositionScaler(max_adds=2, add_threshold_pct=10.0)
+        self.cross_sentiment = CrossPlatformSentiment(
+            openai_api_key=api_keys.get("openai_api_key"),
+        )
+        self.resilient_fetcher = ResilientTweetFetcher(
+            apify_token=os.environ.get("APIFY_TOKEN"),
+        )
+
         # === Performance Attribution ===
         self.attribution = PerformanceAttribution()
 
@@ -88,6 +108,7 @@ class PolyTrader:
         self._daily_loss = 0.0
         self._daily_loss_reset_date = datetime.now(timezone.utc).date()
         self._halted = False
+        self._shutdown = False
 
         logger.info(f"PolyTrader initialized | mode={'LIVE' if live_mode else 'PAPER'}")
         logger.info(f"Balance: ${self.paper_engine.balance:,.2f} | Open positions: {len(self.paper_engine.positions)}")
@@ -99,18 +120,46 @@ class PolyTrader:
         logger.info("=" * 60)
         self.paper_engine.print_dashboard()
 
+        # Graceful shutdown handler
+        loop = asyncio.get_event_loop()
+        for sig in (signal_module.SIGINT, signal_module.SIGTERM):
+            loop.add_signal_handler(sig, self._handle_shutdown)
+
         # Register tweet callback
         self.tweet_monitor.on_new_tweet(self._on_tweet)
 
         # Run all monitors concurrently
-        await asyncio.gather(
-            self.tweet_monitor.start(),
-            self._capitol_trades_loop(),
-            self._geopolitical_loop(),
-            self._position_manager_loop(),
-            self._market_scanner_loop(),
-            return_exceptions=True,
-        )
+        try:
+            await asyncio.gather(
+                self.tweet_monitor.start(),
+                self._capitol_trades_loop(),
+                self._geopolitical_loop(),
+                self._position_manager_loop(),
+                self._market_scanner_loop(),
+                self._cross_sentiment_loop(),
+                return_exceptions=True,
+            )
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._graceful_exit()
+
+    def _handle_shutdown(self):
+        """Handle SIGINT/SIGTERM gracefully."""
+        if self._shutdown:
+            logger.warning("Force exit!")
+            sys.exit(1)
+        logger.info("Shutdown requested... finishing current operations")
+        self._shutdown = True
+        self.tweet_monitor.stop()
+
+    def _graceful_exit(self):
+        """Clean up on exit."""
+        logger.info("Saving final state...")
+        self.paper_engine._save_state()
+        self.paper_engine.print_dashboard()
+        self.attribution.print_report()
+        logger.info("PolyTrader shut down cleanly.")
 
     # =========================================================
     # SIGNAL HANDLERS — Convert raw data to unified signals
@@ -224,14 +273,34 @@ class PolyTrader:
                     self._halted = False
                     logger.info("Daily loss counter reset")
 
-                # Update prices for all open positions
+                # Update prices + volatility tracking for all open positions
                 for market_id, position in list(self.paper_engine.positions.items()):
                     try:
                         price = self.polymarket.get_price(market_id)
                         if price > 0:
                             self.paper_engine.update_prices({market_id: price})
+                            self.volatility.update(market_id, price)
                     except Exception:
                         pass
+
+                # Update drawdown recovery state
+                equity = self.paper_engine.balance + sum(
+                    p.current_value for p in self.paper_engine.positions.values()
+                )
+                self.drawdown.update(equity)
+
+                # Position scaling: add to winners
+                for mid, pos in list(self.paper_engine.positions.items()):
+                    if self.scaler.should_add(mid, pos.unrealized_pnl_pct):
+                        add_num = self.scaler._add_counts.get(mid, 0)
+                        add_pct = self.scaler.get_add_size_pct(add_num)
+                        add_amount = pos.cost_basis * add_pct
+                        if add_amount > 1 and add_amount < self.paper_engine.balance * 0.03:
+                            self.paper_engine.balance -= add_amount
+                            additional_shares = add_amount / pos.current_price
+                            pos.size += additional_shares
+                            self.scaler.record_add(mid)
+                            logger.info(f"PYRAMID: Added ${add_amount:.0f} to {pos.market_question[:40]}")
 
                 # Auto-exit checks: stop-loss, take-profit, trailing stop, near-resolution
                 closed = self.paper_engine.check_auto_exits(
@@ -270,6 +339,40 @@ class PolyTrader:
                     self.paper_engine.close_position(market_id, exit_price, "market_resolved_no")
             except Exception:
                 pass
+
+    async def _cross_sentiment_loop(self):
+        """Periodically check cross-platform sentiment for open positions."""
+        logger.info("Cross-platform sentiment monitor started (runs every 15 min)")
+
+        while not self._shutdown:
+            try:
+                # Get sentiment for keywords from open positions
+                all_keywords = set()
+                for pos in self.paper_engine.positions.values():
+                    all_keywords.update(pos.keywords[:3])
+
+                for keyword in list(all_keywords)[:5]:  # Max 5 queries
+                    score, confidence = await self.cross_sentiment.get_aggregate_score(keyword)
+                    if abs(score) > 0.3 and confidence > 0.3:
+                        signal = Signal(
+                            source="cross_sentiment",
+                            direction="long" if score > 0 else "short",
+                            strength=abs(score),
+                            confidence=confidence,
+                            polymarket_keywords=[keyword],
+                            affected_sectors=[],
+                            reasoning=f"Cross-platform sentiment for '{keyword}': {score:+.2f}",
+                            urgency="hours",
+                        )
+                        self.signal_combiner.add_signal(signal)
+
+                if all_keywords:
+                    await self._process_signals()
+
+            except Exception as e:
+                logger.error(f"Cross-sentiment error: {e}")
+
+            await asyncio.sleep(900)  # Every 15 minutes
 
     async def _market_scanner_loop(self):
         """Periodically scan Polymarket for high-opportunity markets."""
@@ -395,6 +498,15 @@ class PolyTrader:
         max_amount = total_value * self.config["trading"]["max_position_pct"]
         amount = min(amount, max_amount)
 
+        # Apply risk multipliers
+        amount *= self.regime.position_size_multiplier       # Regime adjustment
+        amount *= self.drawdown.size_multiplier              # Drawdown recovery
+        vol_mult = self.volatility.get_size_multiplier(token_id)
+        amount *= vol_mult                                   # Volatility adjustment
+
+        # Update regime with this signal
+        self.regime.update(decision.combined_score)
+
         if amount < 1.0:
             logger.warning("Position too small, skipping")
             return
@@ -418,6 +530,15 @@ class PolyTrader:
             side = "NO"
             price = market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
             token_id = market.clob_token_ids[1] if len(market.clob_token_ids) > 1 else market.id
+
+        # Check orderbook depth before trading
+        orderbook = self.polymarket.get_orderbook(token_id)
+        has_depth, available = check_orderbook_depth(orderbook, "BUY", amount)
+        if not has_depth:
+            logger.warning(f"Insufficient depth: need ${amount:.0f}, available ${available:.0f}")
+            amount = min(amount, available * 0.8)  # Use 80% of available
+            if amount < 1:
+                return
 
         # Execute on Polymarket (live mode)
         if self.live_mode:
