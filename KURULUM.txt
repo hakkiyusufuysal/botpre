@@ -1,0 +1,541 @@
+╔══════════════════════════════════════════════════════════════╗
+║                                                              ║
+║   POLYTRADER KURULUM REHBERİ                                 ║
+║   Prediction Market Trading Botu                             ║
+║                                                              ║
+║   Bu rehber yazılım bilmeyen kişiler için hazırlanmıştır.    ║
+║   Adım adım takip edin, hiçbir adımı atlamayın.             ║
+║                                                              ║
+╚══════════════════════════════════════════════════════════════╝
+
+
+================================================================
+BÖLÜM 1: BAŞLAMADAN ÖNCE NE LAZIM?
+================================================================
+
+Bu botu çalıştırmak için şunlara ihtiyacınız var:
+
+1. Bir bilgisayar (Windows, Mac veya Linux)
+2. İnternet bağlantısı
+3. Aşağıdaki ücretsiz/ücretli hesaplar:
+
+   ZORUNLU:
+   ─────────
+   • OpenAI hesabı (ücretli, ~$5-20/ay)
+     → https://platform.openai.com adresinden açılır
+     → Botun "beyni" — tweet analizi, piyasa tahmini yapıyor
+
+   İSTEĞE BAĞLI (ama önerilir):
+   ──────────────────────────────
+   • Telegram hesabı (ücretsiz)
+     → Botun size bildirim göndermesi için
+
+   • Polymarket cüzdanı (sadece gerçek parayla işlem için)
+     → Paper trading (demo) için gerekmiyor
+
+   • Financial Modeling Prep hesabı (ücretsiz tier var)
+     → https://financialmodelingprep.com
+     → Ekonomik veri, insider trading bilgisi
+
+
+================================================================
+BÖLÜM 2: PYTHON KURULUMU
+================================================================
+
+Bot Python dilinde yazılmıştır. Bilgisayarınızda Python yoksa
+kurmanız gerekir.
+
+─── WINDOWS İÇİN ───
+
+1. Tarayıcınızda şu adrese gidin:
+   https://www.python.org/downloads/
+
+2. Büyük sarı "Download Python 3.12.x" butonuna tıklayın
+
+3. İndirilen dosyayı çalıştırın
+
+4. ÖNEMLİ: Kurulum ekranında en altta
+   "Add Python to PATH" kutusunu İŞARETLEYİN ✓
+
+5. "Install Now" butonuna tıklayın
+
+6. Kurulum bittiğinde "Close" deyin
+
+7. Doğrulama: Başlat menüsünden "cmd" yazarak Komut İstemi'ni
+   açın ve şunu yazın:
+
+   python --version
+
+   "Python 3.12.x" gibi bir çıktı görmelisiniz.
+   Görmüyorsanız bilgisayarı yeniden başlatıp tekrar deneyin.
+
+
+─── MAC İÇİN ───
+
+1. Tarayıcınızda şu adrese gidin:
+   https://www.python.org/downloads/
+
+2. "Download Python 3.12.x" butonuna tıklayın
+
+3. İndirilen .pkg dosyasını açıp kurulumu tamamlayın
+
+4. Doğrulama: Spotlight'ta "Terminal" arayıp açın ve şunu yazın:
+
+   python3 --version
+
+   "Python 3.12.x" görmelisiniz.
+
+
+─── LINUX (Ubuntu/Debian) İÇİN ───
+
+Terminal açıp şunu yazın:
+
+   sudo apt update
+   sudo apt install -y python3 python3-pip python3-venv git
+
+Doğrulama:
+   python3 --version
+
+
+================================================================
+BÖLÜM 3: GIT KURULUMU
+================================================================
+
+Git, kodu internetten bilgisayarınıza indirmek için kullanılır.
+
+─── WINDOWS İÇİN ───
+
+1. Şu adrese gidin: https://git-scm.com/download/win
+2. İndirilen dosyayı çalıştırın
+3. Tüm adımlarda "Next" diyerek kurulumu tamamlayın
+4. Doğrulama: Komut İstemi'nde şunu yazın:
+
+   git --version
+
+─── MAC İÇİN ───
+
+Terminal'de şunu yazın:
+
+   git --version
+
+Eğer kurulu değilse otomatik kurulum başlayacak, "Install" deyin.
+
+─── LINUX İÇİN ───
+
+   sudo apt install -y git
+
+
+================================================================
+BÖLÜM 4: PROJEYI İNDİRME (KLONLAMA)
+================================================================
+
+1. Komut satırını açın:
+   • Windows: Başlat → "cmd" yaz → Komut İstemi aç
+   • Mac: Spotlight → "Terminal" yaz → aç
+   • Linux: Terminal aç
+
+2. Projeyi indirmek istediğiniz klasöre gidin.
+   Örneğin Masaüstüne indirmek için:
+
+   Windows:
+      cd %USERPROFILE%\Desktop
+
+   Mac/Linux:
+      cd ~/Desktop
+
+3. Projeyi indirin (klonlayın):
+
+      git clone https://github.com/hakkiyusufuysal/botpre.git
+
+   Bu komut "botpre" adında bir klasör oluşturacak.
+
+4. Klasöre girin:
+
+      cd botpre
+
+5. Doğrulama — klasördeki dosyaları listeleyin:
+
+   Windows:
+      dir
+
+   Mac/Linux:
+      ls
+
+   main.py, requirements.txt gibi dosyaları görmelisiniz.
+
+
+================================================================
+BÖLÜM 5: GEREKLİ KÜTÜPHANELERI KURMA
+================================================================
+
+Bot çalışmak için bazı ek yazılımlara ihtiyaç duyar.
+Bunları tek bir komutla kurabilirsiniz.
+
+HALA "botpre" KLASÖRÜNÜN İÇİNDE OLDUĞUNUZDAN EMİN OLUN!
+
+Windows:
+   pip install -r requirements.txt
+
+Mac/Linux:
+   pip3 install -r requirements.txt
+
+Bu komut 1-3 dakika sürebilir. İnternet bağlantınız olmalı.
+Ekranda bir sürü yazı akacak — bu normal.
+
+Sonunda "Successfully installed ..." gibi bir mesaj görmelisiniz.
+
+HATA ALDIYSANIZ:
+   • "pip not found" → Python kurulumunda PATH eklemeyi
+     unutmuş olabilirsiniz. Python'ı kaldırıp tekrar kurun
+     ve "Add to PATH" kutusunu işaretleyin.
+   • İzin hatası → Komutun başına "sudo" ekleyin (Mac/Linux)
+     veya Komut İstemi'ni yönetici olarak açın (Windows)
+
+
+================================================================
+BÖLÜM 6: API ANAHTARLARINI AYARLAMA
+================================================================
+
+Bu en önemli adım. Bot çalışmak için API anahtarlarına
+ihtiyaç duyar. Bu anahtarlar şifreleriniz gibidir — kimseyle
+paylaşmayın!
+
+1. Önce örnek dosyayı kopyalayın:
+
+   Windows:
+      copy .env.example .env
+
+   Mac/Linux:
+      cp .env.example .env
+
+2. .env dosyasını bir metin editörü ile açın:
+
+   Windows:
+      notepad .env
+
+   Mac:
+      open -e .env
+
+   Linux:
+      nano .env
+
+3. Dosyanın içeriği şöyle görünecek:
+
+   ┌──────────────────────────────────────────────┐
+   │ OPENAI_API_KEY=sk-...                        │
+   │ POLYGON_WALLET_PRIVATE_KEY=0x...             │
+   │ TELEGRAM_BOT_TOKEN=123456:ABC-DEF...         │
+   │ TELEGRAM_CHAT_ID=123456789                   │
+   │ ...                                          │
+   └──────────────────────────────────────────────┘
+
+   Her satırdaki "=" işaretinden sonraki kısmı kendi
+   anahtarınızla değiştirin.
+
+
+──── OPENAI API ANAHTARI (ZORUNLU) ────
+
+1. https://platform.openai.com adresine gidin
+2. Hesap oluşturun veya giriş yapın
+3. Sol menüden "API Keys" tıklayın
+4. "Create new secret key" butonuna tıklayın
+5. Anahtarı kopyalayın (sk-... ile başlar)
+6. .env dosyasında şu satırı düzenleyin:
+
+   OPENAI_API_KEY=sk-BURAYA_KENDI_ANAHTARINIZI_YAPIŞTIRIN
+
+NOT: OpenAI API ücretlidir. Hesabınıza kredi yüklemeniz
+gerekir. İlk kullanımda genellikle $5 ücretsiz kredi verilir.
+Bot ayda yaklaşık $5-20 API maliyeti üretir.
+
+
+──── TELEGRAM BİLDİRİMLERİ (İSTEĞE BAĞLI ama ÖNERİLİR) ────
+
+Telegram bildirimi kurarsanız bot size şunları gönderir:
+• Yeni trade açıldığında bildirim
+• Trade kapandığında kâr/zarar bildirimi
+• Günlük özet rapor
+• Hata veya duraklatma bildirimi
+
+Kurulum:
+
+1. Telegramda @BotFather hesabını bulun ve mesaj gönderin
+2. /newbot komutunu gönderin
+3. Botunuza bir isim verin (örn: "PolyTrader Bot")
+4. Botunuza bir kullanıcı adı verin (örn: "polytrader_bildirim_bot")
+5. BotFather size bir token verecek. Şuna benzer:
+   123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
+6. Bu tokeni .env dosyasında şu satıra yapıştırın:
+
+   TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
+
+7. Şimdi Chat ID'nizi bulmanız gerekiyor:
+   a. Telegramda @userinfobot hesabını bulun
+   b. /start gönderin
+   c. Size bir numara verecek (örn: 987654321)
+   d. Bu numarayı .env dosyasında şu satıra yazın:
+
+   TELEGRAM_CHAT_ID=987654321
+
+8. Son olarak, kendi oluşturduğunuz bota gidin ve
+   /start gönderin (bu adım zorunlu, yoksa bot size
+   mesaj gönderemez)
+
+
+──── DİĞER ANAHTARLAR (İSTEĞE BAĞLI) ────
+
+POLYGON_WALLET_PRIVATE_KEY
+   → Sadece GERÇEK PARAYLA işlem yapmak istiyorsanız gerekli
+   → Paper trading (demo) için gerekmiyor
+   → MetaMask cüzdanından alınır
+
+FMP_API_KEY
+   → https://financialmodelingprep.com adresinden ücretsiz alınır
+   → Ekonomik veri ve insider trading bilgisi için
+
+ALPHA_VANTAGE_API_KEY
+   → https://www.alphavantage.co/support/#api-key ücretsiz alınır
+   → Hisse senedi verisi için
+
+APIFY_TOKEN
+   → https://apify.com adresinden alınır
+   → Tweet çekme yedek kaynağı için
+
+
+================================================================
+BÖLÜM 7: BOTU ÇALIŞTIRMA
+================================================================
+
+Her şeyi kurduktan sonra botu başlatmak çok kolay.
+
+HALA "botpre" KLASÖRÜNÜN İÇİNDE OLDUĞUNUZDAN EMİN OLUN!
+
+──── DEMO MOD (PAPER TRADING) — ÖNERİLEN BAŞLANGIÇ ────
+
+Bu modda bot gerçek para kullanmaz. $10,000 sanal para ile
+çalışır. Stratejinin kârlı olup olmadığını test edersiniz.
+
+   Windows:
+      python main.py
+
+   Mac/Linux:
+      python3 main.py
+
+Ekranda şöyle bir çıktı göreceksiniz:
+
+   ============================================================
+     POLYTRADER STARTING — FULLY AUTONOMOUS MODE
+   ============================================================
+     Balance:        $10,000.00
+     Portfolio Value: $10,000.00
+     ...
+
+Bot şimdi 7/24 çalışıyor. Tweet'leri izliyor, haberleri tarıyor,
+politikacı işlemlerini kontrol ediyor ve otomatik trade yapıyor.
+
+BOTU DURDURMAK İÇİN: Ctrl+C tuşlarına basın.
+Bot güvenli şekilde kapanacak ve durumu kaydedecektir.
+
+
+──── SADECE DASHBOARD GÖRME ────
+
+Botun mevcut durumunu görmek için:
+
+   python main.py --dashboard      (Windows)
+   python3 main.py --dashboard     (Mac/Linux)
+
+
+──── GERÇEK PARA İLE ÇALIŞTIRMA (DİKKATLİ OLUN!) ────
+
+UYARI: Bu modda gerçek para kaybedebilirsiniz!
+Önce en az 2 hafta paper trading yapıp sonuçları görün.
+
+   python main.py --live           (Windows)
+   python3 main.py --live          (Mac/Linux)
+
+Bot "YES" yazmanızı isteyecek. Onayladıktan sonra gerçek
+Polymarket işlemleri yapılır.
+
+
+================================================================
+BÖLÜM 8: DOCKER İLE ÇALIŞTIRMA (İLERİ SEVİYE)
+================================================================
+
+Docker ile çalıştırmak istiyorsanız (özellikle VPS'te):
+
+1. Docker kurun: https://docs.docker.com/get-docker/
+
+2. Projenin olduğu klasörde şu komutu çalıştırın:
+
+   docker-compose up -d
+
+   Bu komut botu arka planda başlatır.
+
+3. Logları görmek için:
+
+   docker-compose logs -f
+
+4. Durdurmak için:
+
+   docker-compose down
+
+
+================================================================
+BÖLÜM 9: VPS'TE ÇALIŞTIRMA (7/24 AÇIK SUNUCU)
+================================================================
+
+Bilgisayarınızı kapatınca bot da durur. 7/24 çalışmasını
+istiyorsanız bir VPS (sanal sunucu) kiralamanız gerekir.
+
+ÖNERİLEN VPS SAĞLAYICILARI:
+• Hetzner: ~$4/ay (en ucuz, Almanya)
+• DigitalOcean: ~$6/ay
+• Contabo: ~$5/ay
+
+MİNİMUM VPS ÖZELLİKLERİ:
+• 1 CPU
+• 1 GB RAM (2 GB önerilir)
+• 20 GB SSD
+• Ubuntu 22.04
+
+VPS KURULUMU:
+
+1. VPS sağlayıcısından bir sunucu kiralayın
+2. SSH ile bağlanın:
+
+   ssh root@SUNUCU_IP_ADRESİ
+
+3. Projeyi kurun:
+
+   apt update && apt install -y git
+   git clone https://github.com/hakkiyusufuysal/botpre.git /opt/polytrader
+   cd /opt/polytrader
+   bash deploy/setup.sh
+
+4. API anahtarlarını düzenleyin:
+
+   nano /opt/polytrader/.env
+
+5. Botu başlatın:
+
+   sudo systemctl start polytrader
+
+6. Logları izleyin:
+
+   sudo journalctl -u polytrader -f
+
+7. Durdurmak için:
+
+   sudo systemctl stop polytrader
+
+Bot artık sunucu yeniden başlasa bile otomatik çalışacak.
+
+
+================================================================
+BÖLÜM 10: SIKÇA SORULAN SORULAR
+================================================================
+
+S: Bot ne kadar para kazandırır?
+C: Garanti yoktur. Paper trading ile test edin. Hedef win rate
+   >%55, aylık >%10 getiri. Ama kayıp da olabilir.
+
+S: Ne kadar sermaye lazım?
+C: Paper trading için $0 (demo para). Gerçek trade için
+   minimum $100-500 önerilir. İdeal $2,000+.
+
+S: API maliyeti ne kadar?
+C: OpenAI: ~$5-20/ay. VPS: ~$4-6/ay. Toplam: ~$10-25/ay.
+
+S: Bot kapalıyken ne olur?
+C: Açık pozisyonlar Polymarket'te kalır ama bot yönetemez.
+   VPS kullanarak 7/24 açık tutmanız önerilir.
+
+S: Telegram bildirimi gelmiyor?
+C: 1. Bot token ve chat ID doğru mu kontrol edin
+   2. Kendi botunuza /start gönderdiniz mi?
+   3. .env dosyasındaki değerlerde boşluk/tırnak yok mu?
+
+S: "pip not found" hatası alıyorum?
+C: Python kurulumunda "Add to PATH" seçeneğini işaretlemediniz.
+   Python'ı kaldırıp tekrar kurun.
+
+S: "ModuleNotFoundError" hatası alıyorum?
+C: pip install -r requirements.txt komutunu çalıştırdığınızdan
+   emin olun. Hala olmuyorsa:
+   pip install httpx openai python-dotenv pydantic
+
+S: Botu güncellemek istiyorum?
+C: Proje klasörüne girip şunu yazın:
+   git pull origin main
+   pip install -r requirements.txt
+
+S: Verileri sıfırlamak istiyorum?
+C: Şu dosyaları silin:
+   paper_trades.db (trade geçmişi)
+   dedup.db (görülmüş tweet/haber)
+   audit_log.jsonl (karar logları)
+
+S: Türkiye'den erişim sorunu var mı?
+C: Polymarket şu an Türkiye'den erişilebilir durumda (Mart 2026)
+   ama bu değişebilir. Düzenli kontrol edin.
+
+
+================================================================
+BÖLÜM 11: DOSYA YAPISI (MERAK EDENLER İÇİN)
+================================================================
+
+botpre/
+├── main.py              ← Botun ana dosyası, her şeyi yönetir
+├── requirements.txt     ← Gerekli kütüphaneler listesi
+├── .env.example         ← API anahtarları şablonu
+├── .env                 ← SİZİN API anahtarlarınız (gizli!)
+├── Dockerfile           ← Docker kurulumu
+├── docker-compose.yml   ← Docker çalıştırma ayarları
+├── KURULUM.txt          ← Bu dosya
+├── POLYTRADER_PAPER.md  ← Teknik detay dokümanı
+├── TODO.md              ← Yapılanlar/yapılacaklar listesi
+│
+├── config/              ← Ayarlar
+├── dataflows/           ← Veri kaynakları
+│   ├── twitter/         ← Tweet takibi
+│   ├── capitol_trades/  ← Politikacı işlemleri
+│   ├── news/            ← Haber izleme
+│   ├── polymarket/      ← Polymarket bağlantısı
+│   ├── sentiment/       ← Reddit/HN sentiment
+│   └── financial/       ← Borsa verileri
+│
+├── agents/              ← AI karar ajanları
+│   ├── debate.py        ← Bull vs Bear tartışma
+│   └── ensemble.py      ← Çoklu model tahmini
+│
+├── signals/             ← Sinyal analizi
+│   ├── combiner.py      ← Sinyalleri birleştirme
+│   ├── attribution.py   ← Performans takibi
+│   ├── risk_manager.py  ← Risk yönetimi
+│   └── timeframe.py     ← Zaman dilimi analizi
+│
+├── arbitrage/           ← Fiyat farkı tespiti
+├── paper_trading/       ← Demo trading motoru
+├── alerts/              ← Telegram bildirimleri
+├── backtesting/         ← Geçmiş veri testi
+├── utils/               ← Yardımcı araçlar
+└── deploy/              ← Sunucu kurulum dosyaları
+
+
+================================================================
+BÖLÜM 12: DESTEK
+================================================================
+
+Sorun yaşarsanız:
+1. Bu dosyayı baştan tekrar okuyun
+2. GitHub Issues sayfasından soru sorun
+3. Hata mesajının tamamını kopyalayıp paylaşın
+
+DİKKAT: .env dosyanızı veya API anahtarlarınızı
+asla kimseyle paylaşmayın!
+
+
+════════════════════════════════════════════════════════════════
+   Bu rehber PolyTrader projesi için hazırlanmıştır.
+   38 dosya | 5,656 satır kod | 7 sinyal kaynağı | 3 AI modül
+════════════════════════════════════════════════════════════════
