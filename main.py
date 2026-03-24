@@ -37,6 +37,7 @@ from signals.risk_manager import (
     PositionScaler, check_orderbook_depth,
 )
 from paper_trading import PaperTradingEngine
+from alerts import TelegramAlert
 
 # Setup logging
 logging.basicConfig(
@@ -101,6 +102,9 @@ class PolyTrader:
             apify_token=os.environ.get("APIFY_TOKEN"),
         )
 
+        # === Telegram Alerts ===
+        self.telegram = TelegramAlert()
+
         # === Performance Attribution ===
         self.attribution = PerformanceAttribution()
 
@@ -119,6 +123,10 @@ class PolyTrader:
         logger.info("  POLYTRADER STARTING — FULLY AUTONOMOUS MODE")
         logger.info("=" * 60)
         self.paper_engine.print_dashboard()
+
+        # Notify start
+        mode = "LIVE" if self.live_mode else "PAPER"
+        await self.telegram.bot_started(mode, self.paper_engine.balance)
 
         # Graceful shutdown handler
         loop = asyncio.get_event_loop()
@@ -159,6 +167,16 @@ class PolyTrader:
         self.paper_engine._save_state()
         self.paper_engine.print_dashboard()
         self.attribution.print_report()
+        stats = self.paper_engine.get_stats()
+        # Fire-and-forget telegram notification (sync context)
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(self.telegram.bot_stopped(self.paper_engine.balance, stats.total_pnl))
+            else:
+                loop.run_until_complete(self.telegram.bot_stopped(self.paper_engine.balance, stats.total_pnl))
+        except Exception:
+            pass
         logger.info("PolyTrader shut down cleanly.")
 
     # =========================================================
@@ -301,6 +319,7 @@ class PolyTrader:
                             pos.size += additional_shares
                             self.scaler.record_add(mid)
                             logger.info(f"PYRAMID: Added ${add_amount:.0f} to {pos.market_question[:40]}")
+                            await self.telegram.pyramid_alert(pos.market_question, add_amount, pos.unrealized_pnl_pct)
 
                 # Auto-exit checks: stop-loss, take-profit, trailing stop, near-resolution
                 closed = self.paper_engine.check_auto_exits(
@@ -312,13 +331,36 @@ class PolyTrader:
                 for trade in closed:
                     self._track_daily_loss(trade.pnl)
                     self.attribution.record_trade(trade.signal_source, trade.pnl, trade.pnl_pct)
+                    self.scaler.reset(trade.market_id)
                     logger.info(
                         f"AUTO-EXIT: {trade.close_reason} | {trade.market_question[:40]} | "
                         f"P&L: ${trade.pnl:+.2f} ({trade.pnl_pct:+.1f}%)"
                     )
+                    await self.telegram.trade_closed(
+                        trade.side, trade.market_question, trade.pnl, trade.pnl_pct, trade.close_reason
+                    )
 
                 # Check resolved markets
                 await self._check_resolved_markets()
+
+                # Send daily summary every 6 hours
+                now = datetime.now(timezone.utc)
+                if now.hour % 6 == 0 and now.minute < 2:
+                    stats = self.paper_engine.get_stats()
+                    total_value = self.paper_engine.balance + sum(
+                        p.current_value for p in self.paper_engine.positions.values()
+                    )
+                    await self.telegram.daily_summary(
+                        balance=self.paper_engine.balance,
+                        total_value=total_value,
+                        daily_pnl=-self._daily_loss if self._daily_loss > 0 else stats.total_pnl,
+                        open_positions=len(self.paper_engine.positions),
+                        win_rate=stats.win_rate,
+                        total_pnl=stats.total_pnl,
+                        total_pnl_pct=stats.total_pnl_pct,
+                        regime=self.regime.regime,
+                        in_recovery=self.drawdown.in_recovery,
+                    )
 
             except Exception as e:
                 logger.error(f"Position manager error: {e}")
@@ -460,6 +502,9 @@ class PolyTrader:
         if trade:
             self._track_daily_loss(trade.pnl)
             self.attribution.record_trade(trade.signal_source, trade.pnl, trade.pnl_pct)
+            self.scaler.reset(trade.market_id)
+            await self.telegram.signal_reversal(pos.market_question, pos.side, decision.reasoning[:150])
+            await self.telegram.trade_closed(trade.side, trade.market_question, trade.pnl, trade.pnl_pct, "signal_reversal")
 
     async def _execute_entry(self, decision: TradeDecision):
         """Open a new position."""
@@ -568,6 +613,13 @@ class PolyTrader:
             keywords=keywords,
         )
 
+        # Telegram alert
+        await self.telegram.trade_opened(
+            side=side, question=market.question, price=price, amount=amount,
+            signal_sources=", ".join(s.source for s in decision.signals_used),
+            reasoning=decision.reasoning[:150],
+        )
+
     # =========================================================
     # RISK MANAGEMENT
     # =========================================================
@@ -582,12 +634,17 @@ class PolyTrader:
             p.current_value for p in self.paper_engine.positions.values()
         )
         daily_limit = current_equity * self.config["trading"]["daily_loss_limit_pct"]
-        if self._daily_loss >= daily_limit:
+        if self._daily_loss >= daily_limit and not self._halted:
             self._halted = True
             logger.warning(
                 f"DAILY LOSS LIMIT HIT: ${self._daily_loss:.2f} >= ${daily_limit:.2f} | "
                 f"Trading halted until tomorrow"
             )
+            # Fire-and-forget telegram
+            try:
+                asyncio.ensure_future(self.telegram.daily_loss_halt(self._daily_loss, daily_limit))
+            except Exception:
+                pass
 
     def _check_sector_limit(self, decision: TradeDecision) -> bool:
         """Check if opening this position would exceed sector concentration."""
