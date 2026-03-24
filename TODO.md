@@ -78,78 +78,38 @@ Son güncelleme: 24 Mart 2026
 - [x] **Volatilite Bazlı Pozisyon Boyutu** — Per-market volatilite takibi, yüksek vol → küçük boy
 - [x] **Drawdown Recovery Modu** — %15'te yarı boy, %25'te çeyrek boy, ATH'ye dönüşte normal
 
-### Öncelik 2B: Henüz Yapılmadı (Gelecek Faz)
+### ~~Öncelik 2B~~ → Finansal veri entegrasyonu (TAMAMLANDI)
 
-- [ ] **MCP Server Entegrasyonları**
-  - [financial-datasets/mcp-server](https://github.com/financial-datasets/mcp-server) — SEC filings, bilanço
-  - [PRISM MCP Server](https://github.com/Strykr-Prism/PRISM-MCP-Server) — 218 endpoint
-  - [Alpha Vantage MCP](https://mcp.alphavantage.co/) — Gerçek zamanlı hisse verisi
+- [x] **Finansal Veri Aggregator** — Yahoo Finance, FMP API, Alpha Vantage
+- [x] **Sektör ETF İzleme** — XLE, XLF, XLV, ITA, QQQ, GLD, USO, TLT + volume anomaly
+- [x] **Fear & Greed Index** — CNN endeksi, market sentiment context
+- [x] **Insider Trading** — FMP API ile kurumsal insider al/sat takibi
+- [x] **Ekonomik Takvim** — Fed faiz, CPI, GDP, istihdam
 
-### Öncelik 3: MiroFish ve İleri Düzey (Hafta 3-6)
+### ~~Öncelik 3~~ (TAMAMLANDI — MiroFish hariç)
 
-- [ ] **MiroFish Entegrasyonu**
-  - MiroFish kurulumu ve yapılandırması
-  - Simülasyon çıktısı → sinyal dönüşümü
-  - Orta/uzun vadeli market'ler için derin analiz
-  - Maliyet: ~$20-50/ay (Qwen API)
+- [x] **TradingAgents Debate Mekanizması** — 3 turlu bull/bear/judge tartışma
+- [x] **Multi-Timeframe Sinyal Analizi** — Kısa/orta/uzun vade uyum kontrolü
+- [x] **Arbitraj Motoru** — İç parity + Polymarket↔Kalshi cross-platform
+- [x] **LLM Ensemble** — GPT-4o-mini + GPT-4o ortalaması (MiroFish yerine)
+- [ ] **MiroFish Entegrasyonu** — $10K+ sermayede mantıklı, şimdilik gerek yok
 
-- [ ] **TradingAgents Debate Mekanizması**
-  - Bull/Bear Researcher ajanları
-  - Agresif/Muhafazakar/Nötr risk debater'ları
-  - Her trade öncesi AI tartışma → daha iyi kararlar
+### ~~Öncelik 4~~ — Operasyonel (TAMAMLANDI)
 
-- [ ] **Multi-Timeframe Sinyal Analizi**
-  - Kısa vade (tweet): dakikalar
-  - Orta vade (haber, politikacı): günler
-  - Uzun vade (MiroFish): haftalar
-  - Timeframe uyumluluğu kontrolü
+- [x] **Telegram Bildirim Sistemi** — Trade, halt, drawdown, 6 saatlik özet
+- [x] **Bounded Dedup Sets** — LRU + SQLite persistent
+- [x] **Dinamik World State** — Hardcoded context kaldırıldı, haberlerden otomatik
+- [x] **Audit Log** — JSON-lines, her kararın tam gerekçesi
+- [x] **VPS Deployment** — Dockerfile, docker-compose, systemd, setup script
 
-- [ ] **Arbitraj Motoru**
-  - Polymarket ↔ Kalshi cross-platform arbitraj
-  - Aynı olayın farklı market'lerdeki fiyat farkı
-  - Referans: [PredictionXBT/PredictOS](https://github.com/PredictionXBT/PredictOS)
+### Öncelik 5: İleride Yapılabilecekler (Opsiyonel)
 
-### Öncelik 4: Operasyonel (Sürekli Çalışma İçin)
+- [ ] **Claude Skills Entegrasyonu**
+  - [agiprolabs/claude-trading-skills](https://github.com/agiprolabs/claude-trading-skills) — 62 trading skill
+  - [tradermonty/claude-trading-skills](https://github.com/tradermonty/claude-trading-skills) — Teknik analiz
+  - [nobrainer-tech/nobrainer-claude-skills](https://github.com/nobrainer-tech/nobrainer-claude-skills) — Polymarket CLI
 
-- [ ] **Alert/Bildirim Sistemi**
-  - Telegram bot: büyük trade, halt, kayıp bildirimi
-  - Günlük özet rapor
-  - Critical event: API failure, data source down
-
-- [ ] **Bounded Dedup Sets**
-  - `_seen_urls`, `_seen_trades`, `seen_tweets` → LRU cache (max 10K)
-  - SQLite'a persist et (restart sonrası tekrar işleme önle)
-
-- [ ] **Hardcoded Context Kaldırma**
-  - Jeopolitik LLM prompt'taki "İran-US conflict" statik metni
-  - Dinamik world state summary: son 24 saat haberlerden üret
-
-- [ ] **Audit Log**
-  - Her trade kararının tam gerekçesi (hangi sinyaller, skorlar, ağırlıklar)
-  - Sonradan "bu trade neden açıldı?" sorusuna cevap verebilme
-  - JSON lines formatında log dosyası
-
-- [ ] **VPS Deployment**
-  - Docker container
-  - Systemd service (auto-restart)
-  - Log rotation
-  - Health check endpoint
-
-### Öncelik 5: Claude Skills Entegrasyonu
-
-- [ ] **[agiprolabs/claude-trading-skills](https://github.com/agiprolabs/claude-trading-skills)**
-  - 62 trading skill: backtesting, risk yönetimi, pozisyon boyutu
-  - Wash-sale detection, tax reporting
-
-- [ ] **[tradermonty/claude-trading-skills](https://github.com/tradermonty/claude-trading-skills)**
-  - Teknik analiz, sektör rotasyonu, ekonomik takvim
-  - Post-earnings drift pattern detection
-
-- [ ] **[nobrainer-tech/nobrainer-claude-skills](https://github.com/nobrainer-tech/nobrainer-claude-skills)**
-  - Polymarket CLI skill: market browse, order, pozisyon yönetimi
-
-- [ ] **[BexTuychiev/firecrawl-claude-code-skill](https://github.com/BexTuychiev/firecrawl-claude-code-skill)**
-  - Web scraping: sayfa içeriği, structured data, screenshot
+- [ ] **MiroFish Entegrasyonu** — $10K+ sermayeye ulaşınca ekle (~$90-150/ay maliyet)
 
 ---
 
@@ -170,7 +130,7 @@ Son güncelleme: 24 Mart 2026
 ## DOSYA YAPISI
 
 ```
-polytrader/ (19 dosya, 2790+ satır)
+polytrader/ (38 dosya, 5,656+ satır)
 ├── main.py                          # Ana orchestrator, tam otonom döngü
 ├── requirements.txt                 # Bağımlılıklar
 ├── .env.example                     # API key şablonu
