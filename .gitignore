@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+paper_trades.db
+*.db
+.DS_Store
