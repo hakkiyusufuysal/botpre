@@ -190,10 +190,13 @@ class CapitolTradesTracker:
         filed_date = self._parse_date(data.get("filedDate")) or datetime.now(timezone.utc)
         trade_date = self._parse_date(data.get("txDate")) or datetime.now(timezone.utc)
 
-        # Skip stale trades (filed more than 7 days ago — info likely priced in)
-        days_since_filing = (datetime.now(timezone.utc) - filed_date).days
-        if days_since_filing > 7:
-            logger.debug(f"Skipping stale trade from {trade.politician if 'trade' in dir() else 'unknown'}: filed {days_since_filing} days ago")
+        # Skip stale trades: filter on TRADE DATE, not filing date
+        # STOCK Act allows 30-45 days between trade and disclosure
+        # By filing time, info is likely priced in
+        days_since_trade = (datetime.now(timezone.utc) - trade_date).days
+        if days_since_trade > 5:
+            name = politician_data.get("firstName", "") + " " + politician_data.get("lastName", "")
+            logger.debug(f"Skipping stale trade from {name}: traded {days_since_trade} days ago")
             return None
 
         return PoliticianTrade(

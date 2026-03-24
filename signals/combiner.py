@@ -228,33 +228,53 @@ class SignalCombiner:
         return groups
 
     def _evaluate_entry(self, group_key: str, signals: list[Signal]) -> Optional[TradeDecision]:
-        """Evaluate a group of related signals for a new position."""
+        """Evaluate signals using Bayesian log-odds updating.
+
+        Each signal shifts log-odds from the prior (0.5). Multiple agreeing
+        signals produce MORE extreme probabilities — correct behavior that
+        simple weighted averaging misses (Science Advances, 2024).
+        """
+        import math
+
         if not signals:
             return None
 
-        total_weight = 0.0
-        weighted_score = 0.0
-        max_confidence = 0.0
+        # Start with uninformative prior: 50/50 → log-odds = 0
+        log_odds = 0.0
         all_reasons = []
         highest_urgency = "days"
         urgency_rank = {"immediate": 3, "hours": 2, "days": 1}
+        max_confidence = 0.0
 
         for signal in signals:
             weight = self.weights.get(signal.source, 0.1)
-            direction_multiplier = 1.0 if signal.direction == "long" else -1.0 if signal.direction == "short" else 0.0
-            score = direction_multiplier * signal.strength * signal.confidence
-            weighted_score += score * weight
-            total_weight += weight
+
+            # Convert signal to implied probability
+            # Confidence shrinks toward prior (0.5): high confidence = bigger move
+            if signal.direction == "long":
+                raw_prob = 0.5 + signal.strength * 0.4  # Max: 0.9
+            elif signal.direction == "short":
+                raw_prob = 0.5 - signal.strength * 0.4  # Min: 0.1
+            else:
+                continue
+
+            # Shrink toward prior based on confidence
+            signal_prob = 0.5 * (1 - signal.confidence) + raw_prob * signal.confidence
+            signal_prob = max(0.05, min(0.95, signal_prob))
+
+            # Bayesian update: add weighted log-odds
+            signal_log_odds = math.log(signal_prob / (1 - signal_prob))
+            log_odds += weight * signal_log_odds
+
             max_confidence = max(max_confidence, signal.confidence)
             all_reasons.append(f"[{signal.source}] {signal.reasoning}")
 
             if urgency_rank.get(signal.urgency, 0) > urgency_rank.get(highest_urgency, 0):
                 highest_urgency = signal.urgency
 
-        if total_weight == 0:
-            return None
-
-        combined_score = weighted_score / total_weight
+        # Convert back to probability, then to [-1, 1] score
+        combined_prob = 1.0 / (1.0 + math.exp(-log_odds))
+        combined_score = (combined_prob - 0.5) * 2.0
 
         if combined_score >= self.min_score:
             action = TradeAction.LONG

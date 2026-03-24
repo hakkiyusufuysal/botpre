@@ -103,9 +103,11 @@ class ArbitrageEngine:
         self,
         polymarket_markets: list,
     ) -> list[ArbitrageOpportunity]:
-        """Find price discrepancies between Polymarket and Kalshi.
+        """Detect price discrepancies between Polymarket and Kalshi.
 
-        Uses keyword matching to find equivalent markets across platforms.
+        WARNING: This is CONVERGENCE TRADING, not risk-free arbitrage.
+        Cannot execute atomically across platforms. Execution risk is high.
+        Use only as SIGNAL for directional conviction, not for hedged trades.
         """
         opportunities = []
 

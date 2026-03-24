@@ -254,31 +254,40 @@ class PolymarketClient:
     # === Kelly Criterion for Binary Markets ===
 
     @staticmethod
-    def kelly_size(estimated_prob: float, market_price: float, fraction: float = 0.25) -> float:
-        """Calculate Kelly criterion position size for binary prediction market.
+    def kelly_size(
+        estimated_prob: float,
+        market_price: float,
+        fraction: float = 0.25,
+        shrinkage: float = 0.20,
+    ) -> float:
+        """Kelly criterion for binary prediction market with edge shrinkage.
 
         Args:
-            estimated_prob: Our probability estimate (0-1)
-            market_price: Current market price for YES (0-1)
+            estimated_prob: Our probability estimate for YES outcome (0-1)
+            market_price: Current market price for the side we're BUYING (0-1)
             fraction: Kelly fraction (0.25 = quarter-Kelly)
+            shrinkage: How much to trust our edge (0.2 = assume 80% is noise)
 
         Returns:
-            Fraction of bankroll to bet (0-1)
+            Fraction of bankroll to bet (0-1), capped at 8%
         """
-        if market_price <= 0 or market_price >= 1:
+        if market_price <= 0.01 or market_price >= 0.99:
             return 0.0
-        if estimated_prob <= 0 or estimated_prob >= 1:
+        if estimated_prob <= 0.01 or estimated_prob >= 0.99:
             return 0.0
 
-        # For buying YES at price p, odds = (1-p)/p
-        # Kelly: f = (prob * odds - (1-prob)) / odds = prob - p/(1-p) * (1-prob)
-        # Simplified: f = (prob - price) / (1 - price)
-        edge = estimated_prob - market_price
+        # Apply shrinkage: assume most of our perceived edge is noise
+        # Shrunk prob = market * (1 - shrinkage) + our_estimate * shrinkage
+        shrunk_prob = market_price * (1 - shrinkage) + estimated_prob * shrinkage
+
+        # Kelly for buying at price p: f = (shrunk_prob - price) / (1 - price)
+        edge = shrunk_prob - market_price
         if edge <= 0:
-            return 0.0  # No edge, don't bet
+            return 0.0
 
         kelly = edge / (1 - market_price)
-        return max(0.0, min(0.20, kelly * fraction))  # Cap at 20% even with full Kelly
+        # Cap at 8% (not 20%) to prevent concentration
+        return max(0.0, min(0.08, kelly * fraction))
 
     # === Order Execution ===
 

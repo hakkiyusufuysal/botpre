@@ -151,7 +151,7 @@ class DebateEngine:
             return result.get("trade", False), max(0.0, min(1.0, float(result.get("size", 0.5))))
         except Exception as e:
             logger.warning(f"Quick check failed: {e}")
-            return True, 0.5  # Default: proceed with half size
+            return False, 0.0  # Default: do NOT trade on failure
 
     def _get_argument(self, system_prompt: str, context: str) -> str:
         try:

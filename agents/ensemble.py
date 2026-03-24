@@ -52,10 +52,11 @@ FORECAST_PROMPT = """You are an expert superforecaster. Estimate the probability
 that the following prediction market question resolves YES.
 
 Question: {question}
-Current market price: ${price:.3f} (market thinks {market_pct:.0f}% likely)
 {context}
 
-Use base rates, reference classes, and inside/outside view. Be calibrated.
+Use base rates, reference classes, inside view and outside view.
+Form your estimate INDEPENDENTLY before considering any market prices.
+Be well-calibrated: 70% predictions should resolve YES 70% of the time.
 
 Respond in JSON:
 {{
@@ -85,10 +86,10 @@ class LLMEnsemble:
         context: str = "",
     ) -> EnsembleForecast:
         """Get ensemble probability estimate from multiple models."""
+        # NOTE: Market price intentionally NOT shown to avoid anchoring bias
+        # (Schoenegger et al. 2024, Mellers et al. 2014)
         prompt = FORECAST_PROMPT.format(
             question=question,
-            price=market_price,
-            market_pct=market_price * 100,
             context=f"\nAdditional context: {context}" if context else "",
         )
 

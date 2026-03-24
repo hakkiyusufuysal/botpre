@@ -71,11 +71,15 @@ DEFAULT_CONFIG = {
 
     # === Signal Weights ===
     # Keys MUST match signal source names exactly
+    # Capitol trades downweighted: 30-45 day disclosure lag makes info stale
     "signal_weights": {
         "tweet": 0.25,
-        "capitol_trades": 0.30,
+        "capitol_trades": 0.10,          # Stale info (30-45d lag), low weight
         "geopolitical": 0.25,
-        "mirofish": 0.20,
+        "mirofish": 0.15,
+        "financial_data": 0.10,          # Sector ETFs, Fear&Greed
+        "cross_sentiment": 0.05,         # Reddit/HN, low predictive power
+        "ensemble": 0.10,                # LLM ensemble forecast
     },
 
     # === Trading ===

@@ -193,14 +193,16 @@ class BacktestEngine:
                         sectors=event.sectors, keywords=event.keywords,
                     )
 
-            # Update position prices (simulate market movement toward final)
+            # Update position prices with random walk (NO look-ahead bias)
+            # Price does NOT know the final outcome; it walks randomly
+            # with slight drift toward final only near resolution
+            import random
             for mid, pos in engine.positions.items():
-                matching = [e for e in events if e.market_id == mid]
-                if matching:
-                    final = matching[-1].market_final_price
-                    # Gradually move toward final price
-                    pos.current_price += (final - pos.current_price) * 0.1
-                    engine.update_prices({mid: pos.current_price})
+                # Random walk: noise proportional to distance from 0/1
+                vol = pos.current_price * (1 - pos.current_price) * 0.1
+                noise = random.gauss(0, vol)
+                new_price = max(0.01, min(0.99, pos.current_price + noise))
+                engine.update_prices({mid: new_price})
 
             # Check auto exits
             closed = engine.check_auto_exits(

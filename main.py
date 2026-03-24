@@ -343,19 +343,9 @@ class PolyTrader:
                 )
                 self.drawdown.update(equity)
 
-                # Position scaling: add to winners
-                for mid, pos in list(self.paper_engine.positions.items()):
-                    if self.scaler.should_add(mid, pos.unrealized_pnl_pct):
-                        add_num = self.scaler._add_counts.get(mid, 0)
-                        add_pct = self.scaler.get_add_size_pct(add_num)
-                        add_amount = pos.cost_basis * add_pct
-                        if add_amount > 1 and add_amount < self.paper_engine.balance * 0.03:
-                            self.paper_engine.balance -= add_amount
-                            additional_shares = add_amount / pos.current_price
-                            pos.size += additional_shares
-                            self.scaler.record_add(mid)
-                            logger.info(f"PYRAMID: Added ${add_amount:.0f} to {pos.market_question[:40]}")
-                            await self.telegram.pyramid_alert(pos.market_question, add_amount, pos.unrealized_pnl_pct)
+                # NOTE: Pyramiding removed — in binary prediction markets,
+                # adding to winners means buying at WORSE edge (price moved toward our estimate).
+                # Correct action is partial profit-taking, not adding.
 
                 # Auto-exit checks: stop-loss, take-profit, trailing stop, near-resolution
                 closed = self.paper_engine.check_auto_exits(
@@ -695,7 +685,30 @@ class PolyTrader:
                 estimated_prob = 1 - estimated_prob
                 market_price = 1 - market_price
 
-        kelly_pct = PMC.kelly_size(estimated_prob, market_price, fraction=0.25)
+        # Determine side, price, token_id FIRST (needed by Kelly and volatility)
+        if decision.action == TradeAction.LONG:
+            side = "YES"
+            price = market.outcome_prices[0] if market.outcome_prices else 0.5
+            token_id = market.clob_token_ids[0] if market.clob_token_ids else market.id
+        else:
+            side = "NO"
+            price = market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
+            token_id = market.clob_token_ids[1] if len(market.clob_token_ids) > 1 else market.id
+
+        # Time-to-expiry check: avoid markets resolving within 48 hours
+        if market.end_date:
+            try:
+                from datetime import datetime, timezone
+                end = datetime.fromisoformat(market.end_date.replace("Z", "+00:00"))
+                hours_to_expiry = (end - datetime.now(timezone.utc)).total_seconds() / 3600
+                if hours_to_expiry < 48:
+                    logger.info(f"Skipping: market expires in {hours_to_expiry:.0f}h (<48h)")
+                    return
+            except Exception:
+                pass
+
+        # Kelly with edge shrinkage (assume 80% of perceived edge is noise)
+        kelly_pct = PMC.kelly_size(estimated_prob, market_price, fraction=0.25, shrinkage=0.20)
         total_value = self.paper_engine.balance
         amount = total_value * kelly_pct
         max_amount = total_value * self.config["trading"]["max_position_pct"]
@@ -726,15 +739,10 @@ class PolyTrader:
             logger.warning("Sector concentration limit reached")
             return
 
-        # Determine side and price
-        if decision.action == TradeAction.LONG:
-            side = "YES"
-            price = market.outcome_prices[0] if market.outcome_prices else 0.5
-            token_id = market.clob_token_ids[0] if market.clob_token_ids else market.id
-        else:
-            side = "NO"
-            price = market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
-            token_id = market.clob_token_ids[1] if len(market.clob_token_ids) > 1 else market.id
+        # Check keyword correlation with existing positions
+        if not self._check_correlation(decision):
+            logger.warning("Position correlation too high with existing positions")
+            return
 
         # Check orderbook depth before trading
         orderbook = self.polymarket.get_orderbook(token_id)
@@ -819,6 +827,37 @@ class PolyTrader:
                 asyncio.ensure_future(self.telegram.daily_loss_halt(self._daily_loss, daily_limit))
             except Exception:
                 pass
+
+    def _check_correlation(self, decision: TradeDecision) -> bool:
+        """Check keyword correlation with existing positions.
+        Prevents concentrated bets on the same thesis.
+        Max 15% total correlated exposure."""
+        decision_keywords = set()
+        for sig in decision.signals_used:
+            decision_keywords.update(k.lower() for k in sig.polymarket_keywords)
+            decision_keywords.update(s.lower() for s in sig.affected_sectors)
+
+        if not decision_keywords:
+            return True
+
+        total_value = self.paper_engine.balance + sum(
+            p.current_value for p in self.paper_engine.positions.values()
+        )
+        correlated_exposure = 0.0
+
+        for pos in self.paper_engine.positions.values():
+            pos_keywords = set(k.lower() for k in pos.keywords + pos.sectors)
+            if not pos_keywords:
+                continue
+            overlap = len(decision_keywords & pos_keywords)
+            total_kw = len(decision_keywords | pos_keywords)
+            if total_kw > 0 and overlap / total_kw > 0.4:  # >40% keyword overlap
+                correlated_exposure += pos.current_value
+
+        max_correlated = total_value * 0.15  # 15% max correlated exposure
+        if correlated_exposure >= max_correlated:
+            return False
+        return True
 
     def _check_sector_limit(self, decision: TradeDecision) -> bool:
         """Check if opening this position would exceed sector concentration."""

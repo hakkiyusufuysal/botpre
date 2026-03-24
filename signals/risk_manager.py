@@ -150,17 +150,14 @@ class DrawdownRecovery:
 
     @property
     def size_multiplier(self) -> float:
-        """In recovery: half position sizes. Graduated return to normal."""
-        if not self._recovery_mode:
-            return 1.0
-
+        """Graduated size reduction starting at 5% drawdown.
+        Formula: max(0.25, 1.0 - (dd - 0.05) / 0.20)
+        5% DD = 100%, 10% = 75%, 15% = 50%, 25% = 0% (capped at 25%)
+        """
         dd = self.drawdown_pct
-        if dd > 0.25:
-            return 0.25  # Quarter size at 25%+ drawdown
-        elif dd > 0.15:
-            return 0.5   # Half size at 15-25% drawdown
-        else:
-            return 0.75  # 75% size during mild recovery
+        if dd < 0.05:
+            return 1.0
+        return max(0.25, 1.0 - (dd - 0.05) / 0.20)
 
 
 class PositionScaler:
