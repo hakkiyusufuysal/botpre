@@ -1,13 +1,18 @@
 """
-PolyTrader — Multi-Signal Prediction Market Trading Bot
+PolyTrader — Fully Autonomous Multi-Signal Prediction Market Trading Bot
 Combines tweet sentiment, politician trades, geopolitical events,
 and AI simulation to trade on Polymarket.
+
+Fully autonomous: give it capital and it handles everything:
+- Detects entry signals (LONG/SHORT)
+- Detects exit signals (reversal, profit lock, trailing stop)
+- Auto-reinvests profits
+- Manages risk 24/7
 
 Usage:
     python main.py                  # Run in paper trading mode
     python main.py --live           # Run in live mode (real money)
     python main.py --dashboard      # Show dashboard only
-    python main.py --backtest       # Run backtest on historical data
 """
 import argparse
 import asyncio
@@ -21,7 +26,7 @@ from dataflows.twitter.scraper import Tweet
 from dataflows.capitol_trades import CapitolTradesTracker
 from dataflows.news import GeopoliticalMonitor
 from dataflows.polymarket import PolymarketClient, Market
-from signals import SignalCombiner, Signal, TradeDecision, TradeAction
+from signals.combiner import SignalCombiner, Signal, TradeDecision, TradeAction, OpenPositionInfo
 from paper_trading import PaperTradingEngine
 
 # Setup logging
@@ -34,7 +39,7 @@ logger = logging.getLogger("polytrader")
 
 
 class PolyTrader:
-    """Main orchestrator for the multi-signal trading bot."""
+    """Fully autonomous multi-signal prediction market trading bot."""
 
     def __init__(self, config: dict = None, live_mode: bool = False):
         self.config = config or DEFAULT_CONFIG
@@ -75,11 +80,19 @@ class PolyTrader:
             db_path=self.config["paper_trading"]["db_path"],
         )
 
+        # === State ===
+        self._daily_loss = 0.0
+        self._daily_loss_reset_date = datetime.now(timezone.utc).date()
+        self._halted = False
+
         logger.info(f"PolyTrader initialized | mode={'LIVE' if live_mode else 'PAPER'}")
+        logger.info(f"Balance: ${self.paper_engine.balance:,.2f} | Open positions: {len(self.paper_engine.positions)}")
 
     async def run(self):
-        """Main run loop."""
-        logger.info("Starting PolyTrader...")
+        """Main run loop — fully autonomous."""
+        logger.info("=" * 60)
+        logger.info("  POLYTRADER STARTING — FULLY AUTONOMOUS MODE")
+        logger.info("=" * 60)
         self.paper_engine.print_dashboard()
 
         # Register tweet callback
@@ -91,8 +104,13 @@ class PolyTrader:
             self._capitol_trades_loop(),
             self._geopolitical_loop(),
             self._position_manager_loop(),
+            self._market_scanner_loop(),
             return_exceptions=True,
         )
+
+    # =========================================================
+    # SIGNAL HANDLERS — Convert raw data to unified signals
+    # =========================================================
 
     async def _on_tweet(self, tweet: Tweet):
         """Handle new tweet from monitored account."""
@@ -101,7 +119,6 @@ class PolyTrader:
         analysis = self.tweet_analyzer.analyze(tweet)
 
         if analysis.direction == SignalDirection.NEUTRAL:
-            logger.debug(f"Tweet from @{tweet.username} is neutral, skipping")
             return
 
         signal = Signal(
@@ -117,7 +134,7 @@ class PolyTrader:
         )
 
         self.signal_combiner.add_signal(signal)
-        await self._try_execute_trades()
+        await self._process_signals()
 
     async def _capitol_trades_loop(self):
         """Periodically check for new politician trades."""
@@ -129,12 +146,10 @@ class PolyTrader:
                 trades = await self.capitol_tracker.fetch_recent_trades(limit=20)
                 for trade in trades:
                     analysis = self.capitol_tracker.analyze_trade(trade)
-
                     if analysis.signal_strength < 0.3:
                         continue
 
                     keywords = self.capitol_tracker.get_polymarket_keywords(analysis)
-
                     signal = Signal(
                         source="capitol_trades",
                         direction=analysis.direction,
@@ -144,17 +159,11 @@ class PolyTrader:
                         affected_sectors=analysis.related_sectors,
                         reasoning=f"{trade.politician} ({trade.party}) {trade.trade_type} ${trade.midpoint_amount:,.0f} in {trade.asset}",
                         urgency="days",
-                        raw_data={
-                            "politician": trade.politician,
-                            "asset": trade.asset,
-                            "amount": trade.midpoint_amount,
-                        },
                     )
                     self.signal_combiner.add_signal(signal)
 
                 if trades:
-                    await self._try_execute_trades()
-
+                    await self._process_signals()
             except Exception as e:
                 logger.error(f"Capitol trades error: {e}")
 
@@ -168,14 +177,12 @@ class PolyTrader:
         while True:
             try:
                 news_items = await self.geo_monitor.fetch_news()
-                for news in news_items[:5]:  # Process top 5
+                for news in news_items[:5]:
                     analysis = self.geo_monitor.analyze_news(news)
-
                     if abs(analysis.impact_score) < 0.2:
                         continue
 
                     direction = "long" if analysis.impact_score > 0 else "short"
-
                     signal = Signal(
                         source="geopolitical",
                         direction=direction,
@@ -185,64 +192,174 @@ class PolyTrader:
                         affected_sectors=analysis.affected_sectors,
                         reasoning=analysis.reasoning,
                         urgency=analysis.urgency,
-                        raw_data={"title": news.title, "source": news.source},
                     )
                     self.signal_combiner.add_signal(signal)
 
                 if news_items:
-                    await self._try_execute_trades()
-
+                    await self._process_signals()
             except Exception as e:
                 logger.error(f"Geopolitical monitor error: {e}")
 
             await asyncio.sleep(interval)
 
+    # =========================================================
+    # POSITION MANAGEMENT — Autonomous exits and monitoring
+    # =========================================================
+
     async def _position_manager_loop(self):
-        """Manage open positions: update prices, check stop-loss/take-profit."""
-        logger.info("Position manager started")
+        """Manage open positions: update prices, auto-exit, trailing stop."""
+        logger.info("Position manager started (runs every 60s)")
 
         while True:
             try:
-                # Update prices for open positions
-                for market_id, position in self.paper_engine.positions.items():
+                # Reset daily loss counter at midnight
+                today = datetime.now(timezone.utc).date()
+                if today != self._daily_loss_reset_date:
+                    self._daily_loss = 0.0
+                    self._daily_loss_reset_date = today
+                    self._halted = False
+                    logger.info("Daily loss counter reset")
+
+                # Update prices for all open positions
+                for market_id, position in list(self.paper_engine.positions.items()):
                     try:
-                        token_id = market_id  # In paper mode, market_id is token_id
-                        price = self.polymarket.get_price(token_id)
+                        price = self.polymarket.get_price(market_id)
                         if price > 0:
                             self.paper_engine.update_prices({market_id: price})
                     except Exception:
                         pass
 
-                # Check stop-loss and take-profit
-                stop_loss = self.config["risk"]["stop_loss_pct"]
-                take_profit = self.config["risk"]["take_profit_pct"]
-                closed = self.paper_engine.check_stop_loss_take_profit(stop_loss, take_profit)
+                # Auto-exit checks: stop-loss, take-profit, trailing stop, near-resolution
+                closed = self.paper_engine.check_auto_exits(
+                    stop_loss_pct=self.config["risk"]["stop_loss_pct"],
+                    take_profit_pct=self.config["risk"]["take_profit_pct"],
+                    trailing_stop_pct=20.0,
+                    trailing_activation_pct=15.0,
+                )
+                for trade in closed:
+                    self._track_daily_loss(trade.pnl)
+                    logger.info(
+                        f"AUTO-EXIT: {trade.close_reason} | {trade.market_question[:40]} | "
+                        f"P&L: ${trade.pnl:+.2f} ({trade.pnl_pct:+.1f}%)"
+                    )
 
-                if closed:
-                    for trade in closed:
-                        logger.info(f"Auto-closed: {trade.close_reason} | P&L: ${trade.pnl:.2f}")
-
-                # Print dashboard every 10 minutes
-                self.paper_engine.print_dashboard()
+                # Check resolved markets
+                await self._check_resolved_markets()
 
             except Exception as e:
                 logger.error(f"Position manager error: {e}")
 
-            await asyncio.sleep(600)  # Every 10 minutes
+            await asyncio.sleep(60)  # Check every 60 seconds
 
-    async def _try_execute_trades(self):
-        """Evaluate signals and execute trades."""
-        decisions = self.signal_combiner.evaluate()
+    async def _check_resolved_markets(self):
+        """Check if any open positions' markets have resolved."""
+        for market_id, position in list(self.paper_engine.positions.items()):
+            try:
+                # Prices near 0 or 1 indicate resolution
+                price = position.current_price
+                if price >= 0.98:  # Market resolved YES
+                    exit_price = 1.0 if position.side == "YES" else 0.0
+                    self.paper_engine.close_position(market_id, exit_price, "market_resolved_yes")
+                elif price <= 0.02:  # Market resolved NO
+                    exit_price = 0.0 if position.side == "YES" else 1.0
+                    self.paper_engine.close_position(market_id, exit_price, "market_resolved_no")
+            except Exception:
+                pass
+
+    async def _market_scanner_loop(self):
+        """Periodically scan Polymarket for high-opportunity markets."""
+        logger.info("Market scanner started (runs every 30 min)")
+
+        while True:
+            try:
+                # Fetch active markets and look for mispriced ones
+                markets = self.polymarket.get_markets(limit=50, active_only=True)
+                logger.info(f"Scanned {len(markets)} active markets")
+
+                # Log some stats
+                high_volume = [m for m in markets if m.volume > 100_000]
+                logger.debug(f"High volume markets (>$100K): {len(high_volume)}")
+
+            except Exception as e:
+                logger.error(f"Market scanner error: {e}")
+
+            await asyncio.sleep(1800)  # Every 30 minutes
+
+    # =========================================================
+    # SIGNAL PROCESSING — Evaluate and execute
+    # =========================================================
+
+    async def _process_signals(self):
+        """Evaluate all buffered signals → entry & exit decisions → execute."""
+        # Check daily loss halt
+        if self._halted:
+            logger.warning("HALTED: Daily loss limit reached. No new trades until tomorrow.")
+            self.signal_combiner._signal_buffer.clear()
+            return
+
+        # Build open position info for exit evaluation
+        open_positions = [
+            OpenPositionInfo(
+                market_id=mid,
+                market_question=pos.market_question,
+                side=pos.side,
+                entry_price=pos.entry_price,
+                current_price=pos.current_price,
+                unrealized_pnl_pct=pos.unrealized_pnl_pct,
+                sectors=pos.sectors,
+                keywords=pos.keywords,
+                signal_source=pos.signal_source,
+            )
+            for mid, pos in self.paper_engine.positions.items()
+        ]
+
+        # Evaluate: produces both entry AND exit decisions
+        decisions = self.signal_combiner.evaluate(open_positions=open_positions)
 
         for decision in decisions:
             await self._execute_decision(decision)
 
     async def _execute_decision(self, decision: TradeDecision):
-        """Execute a single trade decision."""
+        """Execute a single trade decision (entry or exit)."""
+
+        # === EXIT DECISIONS ===
+        if decision.action in (TradeAction.CLOSE_LONG, TradeAction.CLOSE_SHORT):
+            await self._execute_exit(decision)
+            return
+
+        # === ENTRY DECISIONS ===
+        await self._execute_entry(decision)
+
+    async def _execute_exit(self, decision: TradeDecision):
+        """Close an existing position based on signal reversal."""
+        market_id = decision.market_id
+        if market_id not in self.paper_engine.positions:
+            return
+
+        pos = self.paper_engine.positions[market_id]
         logger.info(
-            f"TRADE SIGNAL: {decision.action.value.upper()} | "
-            f"query='{decision.market_query}' | score={decision.combined_score:.2f} | "
-            f"confidence={decision.confidence:.2f}"
+            f"SIGNAL EXIT: {decision.action.value} | {pos.market_question[:40]} | "
+            f"reason: {decision.reasoning[:80]}"
+        )
+
+        # Execute sell on Polymarket (live mode)
+        if self.live_mode:
+            token_id = market_id
+            self.polymarket.place_order(token_id, "SELL", pos.size, pos.current_price)
+
+        # Close in paper trading
+        trade = self.paper_engine.close_position(market_id, pos.current_price, "signal_reversal")
+        if trade:
+            self._track_daily_loss(trade.pnl)
+
+    async def _execute_entry(self, decision: TradeDecision):
+        """Open a new position."""
+        if self._halted:
+            return
+
+        logger.info(
+            f"ENTRY SIGNAL: {decision.action.value.upper()} | "
+            f"query='{decision.market_query}' | score={decision.combined_score:.2f}"
         )
 
         # Find matching Polymarket market
@@ -253,7 +370,7 @@ class PolyTrader:
 
         # Pick the most liquid market
         market = max(markets, key=lambda m: m.liquidity)
-        logger.info(f"Matched market: {market.question} (liquidity: ${market.liquidity:,.0f})")
+        logger.info(f"Matched: {market.question} (liquidity: ${market.liquidity:,.0f})")
 
         # Calculate position size
         total_value = self.paper_engine.balance
@@ -265,9 +382,14 @@ class PolyTrader:
             logger.warning("Position too small, skipping")
             return
 
-        # Check max open positions
+        # Check limits
         if len(self.paper_engine.positions) >= self.config["risk"]["max_open_positions"]:
-            logger.warning("Max open positions reached, skipping")
+            logger.warning("Max open positions reached")
+            return
+
+        # Check sector concentration
+        if not self._check_sector_limit(decision):
+            logger.warning("Sector concentration limit reached")
             return
 
         # Determine side and price
@@ -275,19 +397,27 @@ class PolyTrader:
             side = "YES"
             price = market.outcome_prices[0] if market.outcome_prices else 0.5
             token_id = market.clob_token_ids[0] if market.clob_token_ids else market.id
-        else:  # SHORT
+        else:
             side = "NO"
             price = market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
             token_id = market.clob_token_ids[1] if len(market.clob_token_ids) > 1 else market.id
 
-        # Execute trade
+        # Execute on Polymarket (live mode)
         if self.live_mode:
             result = self.polymarket.place_order(token_id, "BUY", amount / price, price)
             if not result.success:
                 logger.error(f"Live order failed: {result.error}")
                 return
 
-        # Record in paper trading
+        # Collect sectors/keywords for exit signal matching
+        sectors = list(set(
+            s for sig in decision.signals_used for s in sig.affected_sectors
+        ))
+        keywords = list(set(
+            k for sig in decision.signals_used for k in sig.polymarket_keywords
+        ))
+
+        # Record position
         self.paper_engine.open_position(
             market_id=token_id,
             market_question=market.question,
@@ -296,11 +426,67 @@ class PolyTrader:
             amount=amount,
             signal_source=", ".join(s.source for s in decision.signals_used),
             signal_reasoning=decision.reasoning[:200],
+            sectors=sectors,
+            keywords=keywords,
+        )
+
+    # =========================================================
+    # RISK MANAGEMENT
+    # =========================================================
+
+    def _track_daily_loss(self, pnl: float):
+        """Track daily P&L and halt if limit breached."""
+        if pnl < 0:
+            self._daily_loss += abs(pnl)
+
+        daily_limit = self.paper_engine.initial_balance * self.config["trading"]["daily_loss_limit_pct"]
+        if self._daily_loss >= daily_limit:
+            self._halted = True
+            logger.warning(
+                f"DAILY LOSS LIMIT HIT: ${self._daily_loss:.2f} >= ${daily_limit:.2f} | "
+                f"Trading halted until tomorrow"
+            )
+
+    def _check_sector_limit(self, decision: TradeDecision) -> bool:
+        """Check if opening this position would exceed sector concentration."""
+        max_pct = self.config["risk"]["max_sector_exposure_pct"]
+        total_value = self.paper_engine.balance + sum(
+            p.current_value for p in self.paper_engine.positions.values()
+        )
+
+        decision_sectors = set()
+        for sig in decision.signals_used:
+            decision_sectors.update(sig.affected_sectors)
+
+        for sector in decision_sectors:
+            sector_exposure = sum(
+                p.current_value
+                for p in self.paper_engine.positions.values()
+                if sector in p.sectors
+            )
+            if sector_exposure / max(total_value, 1) >= max_pct:
+                return False
+
+        return True
+
+    # =========================================================
+    # DASHBOARD
+    # =========================================================
+
+    def print_status(self):
+        """Print current bot status."""
+        self.paper_engine.print_dashboard()
+        stats = self.paper_engine.get_stats()
+        logger.info(
+            f"Win rate: {stats.win_rate:.1f}% | "
+            f"Total P&L: ${stats.total_pnl:+,.2f} | "
+            f"Sharpe: {stats.sharpe_ratio:.2f} | "
+            f"Halted: {self._halted}"
         )
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PolyTrader — Multi-Signal Prediction Market Bot")
+    parser = argparse.ArgumentParser(description="PolyTrader — Fully Autonomous Prediction Market Bot")
     parser.add_argument("--live", action="store_true", help="Run in live trading mode")
     parser.add_argument("--dashboard", action="store_true", help="Show dashboard only")
     args = parser.parse_args()
@@ -314,7 +500,7 @@ def main():
         return
 
     if args.live:
-        logger.warning("⚠ LIVE MODE — Real money will be used!")
+        logger.warning("LIVE MODE — Real money will be used!")
         confirm = input("Type 'YES' to confirm: ")
         if confirm != "YES":
             print("Cancelled.")

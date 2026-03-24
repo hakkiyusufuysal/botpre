@@ -1,1 +1,1 @@
-from .combiner import SignalCombiner, Signal, TradeDecision, TradeAction
+from .combiner import SignalCombiner, Signal, TradeDecision, TradeAction, OpenPositionInfo

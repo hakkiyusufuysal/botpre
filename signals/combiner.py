@@ -1,6 +1,7 @@
 """
 Signal Combiner — Decision Engine
 Combines signals from all data sources and produces trade decisions.
+Handles both ENTRY and EXIT decisions for fully autonomous operation.
 """
 import logging
 from dataclasses import dataclass, field
@@ -12,9 +13,11 @@ logger = logging.getLogger(__name__)
 
 
 class TradeAction(Enum):
-    LONG = "long"      # Buy YES shares
-    SHORT = "short"    # Buy NO shares
-    HOLD = "hold"      # No action
+    LONG = "long"          # Buy YES shares (new position)
+    SHORT = "short"        # Buy NO shares (new position)
+    CLOSE_LONG = "close_long"    # Sell YES shares (exit long)
+    CLOSE_SHORT = "close_short"  # Sell NO shares (exit short)
+    HOLD = "hold"          # No action
 
 
 @dataclass
@@ -37,17 +40,33 @@ class TradeDecision:
     """Final trade decision after combining all signals."""
     action: TradeAction
     market_query: str           # Query to find Polymarket market
-    combined_score: float       # -1.0 to 1.0
-    confidence: float           # 0.0 to 1.0
-    position_size_pct: float    # % of capital to use
-    signals_used: list[Signal]
-    reasoning: str
-    urgency: str
+    market_id: str = ""         # Specific market/token ID (for exits)
+    combined_score: float = 0.0 # -1.0 to 1.0
+    confidence: float = 0.0     # 0.0 to 1.0
+    position_size_pct: float = 0.0  # % of capital to use
+    signals_used: list[Signal] = field(default_factory=list)
+    reasoning: str = ""
+    urgency: str = "hours"
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+@dataclass
+class OpenPositionInfo:
+    """Info about an open position, used by combiner to decide exits."""
+    market_id: str
+    market_question: str
+    side: str               # "YES" or "NO"
+    entry_price: float
+    current_price: float
+    unrealized_pnl_pct: float
+    sectors: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    signal_source: str = ""
+
+
 class SignalCombiner:
-    """Combines signals from multiple sources into trade decisions."""
+    """Combines signals from multiple sources into trade decisions.
+    Produces both ENTRY (buy) and EXIT (sell) decisions."""
 
     def __init__(self, weights: Optional[dict] = None, min_score: float = 0.6):
         self.weights = weights or {
@@ -68,17 +87,23 @@ class SignalCombiner:
             f"strength={signal.strength:.2f} | {signal.reasoning[:60]}"
         )
 
-    def evaluate(self) -> list[TradeDecision]:
-        """Evaluate all buffered signals and produce trade decisions."""
+    def evaluate(self, open_positions: Optional[list[OpenPositionInfo]] = None) -> list[TradeDecision]:
+        """Evaluate all buffered signals and produce trade decisions.
+        Checks open positions for exit signals too."""
         if not self._signal_buffer:
             return []
 
-        # Group signals by market/sector overlap
-        signal_groups = self._group_signals()
         decisions = []
 
+        # === STEP 1: Check if any open positions should be CLOSED ===
+        if open_positions:
+            exit_decisions = self._evaluate_exits(open_positions)
+            decisions.extend(exit_decisions)
+
+        # === STEP 2: Evaluate new entry signals ===
+        signal_groups = self._group_signals()
         for group_key, signals in signal_groups.items():
-            decision = self._evaluate_group(group_key, signals)
+            decision = self._evaluate_entry(group_key, signals)
             if decision and abs(decision.combined_score) >= self.min_score:
                 decisions.append(decision)
                 self._recent_decisions.append(decision)
@@ -88,12 +113,111 @@ class SignalCombiner:
 
         return decisions
 
+    def _evaluate_exits(self, open_positions: list[OpenPositionInfo]) -> list[TradeDecision]:
+        """Check if any open position should be closed based on new signals."""
+        exits = []
+
+        for position in open_positions:
+            exit_decision = self._should_exit(position)
+            if exit_decision:
+                exits.append(exit_decision)
+                logger.info(
+                    f"EXIT signal: {exit_decision.action.value} | "
+                    f"{position.market_question[:50]} | {exit_decision.reasoning}"
+                )
+
+        return exits
+
+    def _should_exit(self, position: OpenPositionInfo) -> Optional[TradeDecision]:
+        """Determine if a position should be closed."""
+        # Collect signals related to this position
+        related_signals = []
+        for signal in self._signal_buffer:
+            # Check keyword overlap
+            signal_keys = set(k.lower() for k in signal.polymarket_keywords + signal.affected_sectors)
+            position_keys = set(k.lower() for k in position.keywords + position.sectors)
+            if signal_keys & position_keys:  # Intersection
+                related_signals.append(signal)
+
+        if not related_signals:
+            return None
+
+        # Calculate current signal direction for this position's market
+        total_weight = 0.0
+        weighted_score = 0.0
+        reasons = []
+
+        for signal in related_signals:
+            weight = self.weights.get(signal.source, 0.1)
+            direction_mult = 1.0 if signal.direction == "long" else -1.0 if signal.direction == "short" else 0.0
+            score = direction_mult * signal.strength * signal.confidence
+            weighted_score += score * weight
+            total_weight += weight
+            reasons.append(f"[{signal.source}] {signal.reasoning}")
+
+        if total_weight == 0:
+            return None
+
+        current_score = weighted_score / total_weight
+
+        # === EXIT CONDITIONS ===
+
+        # Condition 1: REVERSAL — Signal now points opposite to our position
+        if position.side == "YES" and current_score <= -0.4:
+            return TradeDecision(
+                action=TradeAction.CLOSE_LONG,
+                market_query="",
+                market_id=position.market_id,
+                combined_score=current_score,
+                confidence=abs(current_score),
+                reasoning=f"REVERSAL: Signals turned bearish while holding YES | " + " | ".join(reasons),
+                urgency="immediate",
+            )
+
+        if position.side == "NO" and current_score >= 0.4:
+            return TradeDecision(
+                action=TradeAction.CLOSE_SHORT,
+                market_query="",
+                market_id=position.market_id,
+                combined_score=current_score,
+                confidence=abs(current_score),
+                reasoning=f"REVERSAL: Signals turned bullish while holding NO | " + " | ".join(reasons),
+                urgency="immediate",
+            )
+
+        # Condition 2: CONFIDENCE DECAY — Our original thesis is weakening
+        if position.side == "YES" and -0.1 < current_score < 0.2:
+            # Was bullish, now barely positive or neutral
+            if position.unrealized_pnl_pct > 10:
+                return TradeDecision(
+                    action=TradeAction.CLOSE_LONG,
+                    market_query="",
+                    market_id=position.market_id,
+                    combined_score=current_score,
+                    confidence=0.5,
+                    reasoning=f"LOCK PROFIT: Thesis weakening, taking +{position.unrealized_pnl_pct:.1f}% profit",
+                    urgency="hours",
+                )
+
+        if position.side == "NO" and -0.2 < current_score < 0.1:
+            if position.unrealized_pnl_pct > 10:
+                return TradeDecision(
+                    action=TradeAction.CLOSE_SHORT,
+                    market_query="",
+                    market_id=position.market_id,
+                    combined_score=current_score,
+                    confidence=0.5,
+                    reasoning=f"LOCK PROFIT: Thesis weakening, taking +{position.unrealized_pnl_pct:.1f}% profit",
+                    urgency="hours",
+                )
+
+        return None
+
     def _group_signals(self) -> dict[str, list[Signal]]:
         """Group signals by overlapping keywords/sectors."""
         groups: dict[str, list[Signal]] = {}
 
         for signal in self._signal_buffer:
-            # Use the first keyword as group key, or sector
             keys = signal.polymarket_keywords or signal.affected_sectors or ["general"]
             for key in keys:
                 key = key.lower()
@@ -103,12 +227,11 @@ class SignalCombiner:
 
         return groups
 
-    def _evaluate_group(self, group_key: str, signals: list[Signal]) -> Optional[TradeDecision]:
-        """Evaluate a group of related signals."""
+    def _evaluate_entry(self, group_key: str, signals: list[Signal]) -> Optional[TradeDecision]:
+        """Evaluate a group of related signals for a new position."""
         if not signals:
             return None
 
-        # Calculate weighted combined score
         total_weight = 0.0
         weighted_score = 0.0
         max_confidence = 0.0
@@ -118,10 +241,7 @@ class SignalCombiner:
 
         for signal in signals:
             weight = self.weights.get(signal.source, 0.1)
-
-            # Direction to score: long=positive, short=negative
             direction_multiplier = 1.0 if signal.direction == "long" else -1.0 if signal.direction == "short" else 0.0
-
             score = direction_multiplier * signal.strength * signal.confidence
             weighted_score += score * weight
             total_weight += weight
@@ -136,25 +256,21 @@ class SignalCombiner:
 
         combined_score = weighted_score / total_weight
 
-        # Determine action
         if combined_score >= self.min_score:
             action = TradeAction.LONG
         elif combined_score <= -self.min_score:
             action = TradeAction.SHORT
         else:
-            action = TradeAction.HOLD
+            return None  # Not strong enough
 
-        if action == TradeAction.HOLD:
-            return None
-
-        # Position sizing using modified Kelly Criterion
+        # Position sizing: modified Kelly Criterion
         edge = abs(combined_score)
-        win_prob = 0.5 + edge / 2  # Rough estimate
-        odds = 1.0  # Binary market, roughly 1:1
+        win_prob = 0.5 + edge / 2
+        odds = 1.0
         kelly = (win_prob * odds - (1 - win_prob)) / odds
-        position_size = max(0.01, min(0.10, kelly * 0.25))  # Quarter Kelly, capped at 10%
+        position_size = max(0.01, min(0.10, kelly * 0.25))
 
-        # Signal agreement bonus: if multiple sources agree, increase confidence
+        # Signal agreement bonus
         agreeing_sources = sum(
             1 for s in signals
             if (s.direction == "long" and combined_score > 0) or
@@ -176,4 +292,4 @@ class SignalCombiner:
 
     @property
     def recent_decisions(self) -> list[TradeDecision]:
-        return self._recent_decisions[-50:]  # Keep last 50
+        return self._recent_decisions[-50:]

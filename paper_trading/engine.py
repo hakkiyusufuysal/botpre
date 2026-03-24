@@ -23,9 +23,12 @@ class Position:
     entry_price: float
     size: float         # Number of shares
     current_price: float = 0.0
+    peak_price: float = 0.0       # Highest price seen (for trailing stop)
     opened_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     signal_source: str = ""
     signal_reasoning: str = ""
+    sectors: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
 
     @property
     def cost_basis(self) -> float:
@@ -44,6 +47,13 @@ class Position:
         if self.cost_basis == 0:
             return 0.0
         return (self.unrealized_pnl / self.cost_basis) * 100
+
+    @property
+    def drawdown_from_peak_pct(self) -> float:
+        """How much price has dropped from its peak."""
+        if self.peak_price == 0:
+            return 0.0
+        return ((self.peak_price - self.current_price) / self.peak_price) * 100
 
 
 @dataclass
@@ -160,10 +170,11 @@ class PaperTradingEngine:
             mid: {
                 "market_id": p.market_id, "market_question": p.market_question,
                 "side": p.side, "entry_price": p.entry_price, "size": p.size,
-                "current_price": p.current_price,
+                "current_price": p.current_price, "peak_price": p.peak_price,
                 "opened_at": p.opened_at.isoformat(),
                 "signal_source": p.signal_source,
                 "signal_reasoning": p.signal_reasoning,
+                "sectors": p.sectors, "keywords": p.keywords,
             }
             for mid, p in self.positions.items()
         })
@@ -183,6 +194,8 @@ class PaperTradingEngine:
         amount: float,
         signal_source: str = "",
         signal_reasoning: str = "",
+        sectors: Optional[list[str]] = None,
+        keywords: Optional[list[str]] = None,
     ) -> Optional[Position]:
         """Open a paper trading position."""
         if amount > self.balance:
@@ -203,8 +216,11 @@ class PaperTradingEngine:
             entry_price=price,
             size=size,
             current_price=price,
+            peak_price=price,
             signal_source=signal_source,
             signal_reasoning=signal_reasoning,
+            sectors=sectors or [],
+            keywords=keywords or [],
         )
         self.positions[market_id] = position
         self._save_state()
@@ -269,23 +285,63 @@ class PaperTradingEngine:
         return trade
 
     def update_prices(self, price_updates: dict[str, float]):
-        """Update current prices for open positions."""
+        """Update current prices and track peak for trailing stop."""
         for market_id, price in price_updates.items():
             if market_id in self.positions:
-                self.positions[market_id].current_price = price
+                pos = self.positions[market_id]
+                pos.current_price = price
+                if price > pos.peak_price:
+                    pos.peak_price = price
+        self._save_state()
 
-    def check_stop_loss_take_profit(self, stop_loss_pct: float = 15.0, take_profit_pct: float = 40.0) -> list[ClosedTrade]:
-        """Auto-close positions that hit stop-loss or take-profit."""
+    def check_auto_exits(
+        self,
+        stop_loss_pct: float = 15.0,
+        take_profit_pct: float = 40.0,
+        trailing_stop_pct: float = 20.0,
+        trailing_activation_pct: float = 15.0,
+    ) -> list[ClosedTrade]:
+        """Auto-close positions based on multiple exit conditions.
+
+        Exit conditions:
+        1. Stop-loss: Close if unrealized loss exceeds stop_loss_pct
+        2. Take-profit: Close if unrealized gain exceeds take_profit_pct
+        3. Trailing stop: After gaining trailing_activation_pct, close if
+           price drops trailing_stop_pct from peak
+        4. Near-expiry: Close if market is expiring soon (TODO)
+        """
         closed = []
         for market_id, pos in list(self.positions.items()):
+            close_reason = None
+
+            # 1. Hard stop-loss
             if pos.unrealized_pnl_pct <= -stop_loss_pct:
-                trade = self.close_position(market_id, pos.current_price, "stop_loss")
-                if trade:
-                    closed.append(trade)
+                close_reason = "stop_loss"
+
+            # 2. Take-profit
             elif pos.unrealized_pnl_pct >= take_profit_pct:
-                trade = self.close_position(market_id, pos.current_price, "take_profit")
+                close_reason = "take_profit"
+
+            # 3. Trailing stop — only activates after position is in profit
+            elif pos.unrealized_pnl_pct >= trailing_activation_pct:
+                if pos.drawdown_from_peak_pct >= trailing_stop_pct:
+                    close_reason = "trailing_stop"
+
+            # 4. Price approaching resolution (binary: near 0 or 1)
+            elif pos.current_price >= 0.95 and pos.side == "YES":
+                close_reason = "near_resolution_win"
+            elif pos.current_price <= 0.05 and pos.side == "YES":
+                close_reason = "near_resolution_loss"
+            elif pos.current_price >= 0.95 and pos.side == "NO":
+                close_reason = "near_resolution_loss"
+            elif pos.current_price <= 0.05 and pos.side == "NO":
+                close_reason = "near_resolution_win"
+
+            if close_reason:
+                trade = self.close_position(market_id, pos.current_price, close_reason)
                 if trade:
                     closed.append(trade)
+
         return closed
 
     def get_stats(self) -> PortfolioStats:
