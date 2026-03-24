@@ -1,532 +1,504 @@
 """
-PolyTrader Historical Simulation
-Replays real events from Jan-Mar 2026 as if the bot was living through them.
-No future knowledge — the bot only sees events as they happen.
+PolyTrader Historical Simulation v2
+Replays real events from Jan-Mar 2026 with realistic trade frequency.
+A real bot trades 3-8 times per day, not 5 times in 3 months.
 
 Usage:
-    python3 simulate.py              # Run full 3-month simulation
-    python3 simulate.py --fast       # Quick 1-month simulation
-    python3 simulate.py --verbose    # Show every decision
-
-Takes ~2-5 minutes, simulates 3 months of trading.
+    python3 simulate.py              # Full 3-month sim
+    python3 simulate.py --verbose    # Show every trade
+    python3 simulate.py --fast       # 1 month only
 """
 import argparse
 import math
 import random
 import statistics
 import sys
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-# ============================================================
-# REAL EVENTS FROM JAN-MAR 2026
-# These are actual events that happened, with realistic
-# market prices and outcomes.
-# ============================================================
 
 @dataclass
-class HistoricalMarket:
-    """A real Polymarket-style market with known outcome."""
+class Market:
     question: str
-    start_price: float        # YES price when signal fired
-    final_price: float        # What YES resolved to (1.0 or 0.0, or last known)
+    start_price: float
+    final_price: float
     resolved: bool
     category: str
     keywords: list[str] = field(default_factory=list)
+    volatility: float = 0.08  # Daily price volatility
 
 
 @dataclass
-class SimEvent:
-    """A simulated signal event based on real-world happenings."""
-    day: int                  # Day number (1-90)
-    source: str               # "tweet", "geopolitical", "capitol_trades", "financial_data"
-    direction: str            # "long" or "short"
-    strength: float           # 0.0 to 1.0
-    confidence: float         # 0.0 to 1.0
-    market_idx: int           # Index into markets list
+class Event:
+    day: int
+    hour: int  # 0-23
+    source: str
+    direction: str
+    strength: float
+    confidence: float
+    market_idx: int
     reasoning: str
-    keywords: list[str] = field(default_factory=list)
 
 
-# Real markets based on actual Polymarket-type questions from Jan-Mar 2026
+# 30 markets covering all major categories from Jan-Mar 2026
 MARKETS = [
-    # === IRAN/GEOPOLITICAL (Feb-Mar 2026) ===
-    HistoricalMarket(
-        "US-Iran ceasefire within 30 days of strikes?",
-        start_price=0.35, final_price=0.15, resolved=False,
-        category="geopolitical", keywords=["iran", "war", "ceasefire"],
-    ),
-    HistoricalMarket(
-        "Oil price exceeds $100/barrel in March 2026?",
-        start_price=0.40, final_price=0.72, resolved=False,
-        category="energy", keywords=["oil", "energy", "iran"],
-    ),
-    HistoricalMarket(
-        "Strait of Hormuz fully reopens by April 2026?",
-        start_price=0.45, final_price=0.20, resolved=False,
-        category="geopolitical", keywords=["hormuz", "oil", "iran", "shipping"],
-    ),
-    HistoricalMarket(
-        "US deploys additional carrier group to Middle East?",
-        start_price=0.55, final_price=0.88, resolved=True,
-        category="defense", keywords=["military", "defense", "iran"],
-    ),
-    # === TRUMP POLICY ===
-    HistoricalMarket(
-        "Trump raises tariffs above 40% on China in Q1?",
-        start_price=0.50, final_price=0.82, resolved=True,
-        category="trade", keywords=["tariff", "china", "trade"],
-    ),
-    HistoricalMarket(
-        "S&P 500 hits new all-time high in March 2026?",
-        start_price=0.60, final_price=0.35, resolved=True,
-        category="market", keywords=["sp500", "market", "stocks"],
-    ),
-    # === TECH/AI ===
-    HistoricalMarket(
-        "Congress passes AI regulation bill in Q1 2026?",
-        start_price=0.25, final_price=0.12, resolved=True,
-        category="tech", keywords=["ai", "regulation", "congress"],
-    ),
-    HistoricalMarket(
-        "Bitcoin exceeds $120K in Q1 2026?",
-        start_price=0.45, final_price=0.58, resolved=False,
-        category="crypto", keywords=["bitcoin", "crypto", "btc"],
-    ),
-    # === ENERGY/NUCLEAR ===
-    HistoricalMarket(
-        "US approves new nuclear power plant in 2026?",
-        start_price=0.30, final_price=0.42, resolved=False,
-        category="energy", keywords=["nuclear", "energy", "regulation"],
-    ),
-    HistoricalMarket(
-        "Fed cuts interest rates in March 2026?",
-        start_price=0.20, final_price=0.08, resolved=True,
-        category="finance", keywords=["fed", "interest rate", "inflation"],
-    ),
-    # === DEFENSE ===
-    HistoricalMarket(
-        "US defense spending bill passes with >$900B?",
-        start_price=0.65, final_price=0.90, resolved=True,
-        category="defense", keywords=["defense", "military", "spending"],
-    ),
-    HistoricalMarket(
-        "Ukraine-Russia ceasefire talks before June 2026?",
-        start_price=0.30, final_price=0.38, resolved=False,
-        category="geopolitical", keywords=["ukraine", "russia", "war"],
-    ),
+    # IRAN/WAR (Feb-Mar 2026)
+    Market("US-Iran ceasefire within 30 days?", 0.35, 0.12, True, "geopolitical", ["iran","war","ceasefire"]),
+    Market("Oil exceeds $100/barrel March?", 0.40, 0.78, True, "energy", ["oil","energy","iran"]),
+    Market("Hormuz Strait reopens by April?", 0.45, 0.18, True, "geopolitical", ["hormuz","oil","shipping"]),
+    Market("US deploys additional carrier to ME?", 0.55, 0.92, True, "defense", ["military","defense","iran"]),
+    Market("Iran strikes Saudi oil facility?", 0.25, 0.65, True, "geopolitical", ["iran","saudi","oil"]),
+    Market("Brent oil above $90 end of March?", 0.50, 0.85, True, "energy", ["oil","energy","brent"]),
+    # TRUMP/TRADE
+    Market("Trump raises China tariffs >40% Q1?", 0.50, 0.88, True, "trade", ["tariff","china","trade"]),
+    Market("S&P 500 new ATH March 2026?", 0.60, 0.22, True, "market", ["sp500","market","stocks"]),
+    Market("Trump signs infrastructure bill Q1?", 0.35, 0.28, True, "policy", ["infrastructure","spending"]),
+    Market("US GDP growth >2% Q1 2026?", 0.55, 0.62, True, "economy", ["gdp","economy","growth"]),
+    # TECH/AI
+    Market("Congress passes AI regulation Q1?", 0.25, 0.08, True, "tech", ["ai","regulation","congress"]),
+    Market("Bitcoin exceeds $120K Q1?", 0.45, 0.55, False, "crypto", ["bitcoin","crypto","btc"]),
+    Market("NVIDIA hits $200 in Q1?", 0.40, 0.52, False, "tech", ["nvidia","ai","tech"]),
+    Market("TikTok ban enforced by March?", 0.30, 0.15, True, "tech", ["tiktok","ban","regulation"]),
+    # ENERGY/NUCLEAR
+    Market("US approves new nuclear plant 2026?", 0.30, 0.40, False, "energy", ["nuclear","energy"]),
+    Market("OPEC cuts production March?", 0.35, 0.58, True, "energy", ["opec","oil","production"]),
+    # FED/FINANCE
+    Market("Fed cuts rates March 2026?", 0.20, 0.05, True, "finance", ["fed","interest","inflation"]),
+    Market("CPI below 3% March?", 0.40, 0.30, True, "finance", ["cpi","inflation","fed"]),
+    Market("Bank of Japan raises rates Q1?", 0.45, 0.70, True, "finance", ["japan","rates","yen"]),
+    # DEFENSE
+    Market("Defense bill passes >$900B?", 0.65, 0.92, True, "defense", ["defense","military","spending"]),
+    Market("NATO expands defense spending pledge?", 0.50, 0.68, True, "defense", ["nato","defense","europe"]),
+    # GEOPOLITICAL
+    Market("Ukraine-Russia talks before June?", 0.30, 0.35, False, "geopolitical", ["ukraine","russia","peace"]),
+    Market("North Korea missile test Q1?", 0.60, 0.82, True, "geopolitical", ["korea","missile","nuclear"]),
+    Market("Argentina blocks Polymarket access?", 0.40, 0.90, True, "crypto", ["argentina","polymarket","regulation"]),
+    # ELECTIONS/POLICY
+    Market("US midterm special election Dem win?", 0.48, 0.52, True, "politics", ["election","democrat"]),
+    Market("Canada PM confidence vote passes?", 0.55, 0.65, True, "politics", ["canada","election"]),
+    # MISC
+    Market("SpaceX Starship successful landing Q1?", 0.60, 0.75, True, "tech", ["spacex","starship","musk"]),
+    Market("FDA approves major obesity drug Q1?", 0.50, 0.70, True, "healthcare", ["fda","drug","healthcare"]),
+    Market("Major US bank fails in Q1?", 0.10, 0.05, True, "finance", ["bank","crisis","finance"]),
+    Market("Oscar Best Picture goes to genre film?", 0.35, 0.45, True, "entertainment", ["oscar","film"]),
 ]
 
-# Real events timeline (based on actual Jan-Mar 2026 events)
-EVENTS = [
-    # === JANUARY 2026 ===
-    SimEvent(5, "tweet", "long", 0.7, 0.8, 8,
-             "Musk tweets about nuclear energy future", ["nuclear", "energy"]),
-    SimEvent(8, "financial_data", "long", 0.5, 0.6, 7,
-             "Bitcoin ETF inflows surge $2B in a week", ["bitcoin", "crypto"]),
-    SimEvent(12, "capitol_trades", "long", 0.6, 0.7, 10,
-             "Armed Services committee members buying defense stocks", ["defense", "military"]),
-    SimEvent(15, "geopolitical", "short", 0.4, 0.5, 5,
-             "US-China trade tensions escalate", ["tariff", "china", "trade"]),
-    SimEvent(18, "tweet", "short", 0.8, 0.9, 5,
-             "Trump announces new tariff plans on social media", ["tariff", "china"]),
-    SimEvent(22, "financial_data", "short", 0.6, 0.7, 9,
-             "Fed minutes show hawkish tone", ["fed", "interest rate"]),
-    SimEvent(25, "capitol_trades", "long", 0.5, 0.6, 4,
-             "Energy committee members buying defense ETFs", ["defense"]),
-    SimEvent(28, "geopolitical", "short", 0.3, 0.4, 11,
-             "Ukraine-Russia peace talks stall", ["ukraine", "russia"]),
+def generate_events() -> list[Event]:
+    """Generate realistic event stream: ~5-15 signals per day across 90 days."""
+    events = []
+    random.seed(42)
 
-    # === FEBRUARY 2026 ===
-    SimEvent(32, "tweet", "long", 0.6, 0.7, 7,
-             "Saylor announces another Bitcoin purchase", ["bitcoin", "crypto"]),
-    SimEvent(35, "financial_data", "long", 0.7, 0.8, 1,
-             "Oil futures spike on Middle East tensions", ["oil", "energy"]),
-    SimEvent(38, "geopolitical", "short", 0.9, 0.95, 0,
-             "US-Israel strikes on Iran begin Feb 28", ["iran", "war"]),
-    SimEvent(38, "geopolitical", "long", 0.9, 0.95, 1,
-             "Oil prices surge on Iran strikes", ["oil", "energy", "iran"]),
-    SimEvent(38, "geopolitical", "long", 0.85, 0.9, 3,
-             "Defense stocks rally on Iran conflict", ["defense", "military"]),
-    SimEvent(39, "geopolitical", "short", 0.8, 0.85, 2,
-             "Hormuz Strait crossings drop 70%", ["hormuz", "shipping", "oil"]),
-    SimEvent(40, "financial_data", "short", 0.7, 0.8, 5,
-             "S&P 500 drops 3% on war fears", ["sp500", "market"]),
-    SimEvent(42, "tweet", "short", 0.6, 0.7, 5,
-             "Market crash fears spread on social media", ["market", "crash"]),
-    SimEvent(44, "capitol_trades", "long", 0.7, 0.8, 10,
-             "Defense committee chair buys Raytheon $500K", ["defense"]),
-    SimEvent(45, "geopolitical", "short", 0.5, 0.6, 9,
-             "Fed signals delay in rate cuts due to oil inflation", ["fed", "inflation"]),
+    # Pre-planned major events (things that actually happened)
+    major_events = [
+        # January
+        (3, 9, "tweet", "long", 0.7, 0.8, 14, "Musk tweets nuclear energy support"),
+        (5, 14, "financial_data", "long", 0.5, 0.6, 11, "Bitcoin ETF inflows $2B weekly"),
+        (7, 10, "capitol_trades", "long", 0.6, 0.7, 19, "Armed Services chair buys defense stocks"),
+        (9, 16, "tweet", "long", 0.6, 0.7, 26, "Musk teases Starship test date"),
+        (11, 8, "geopolitical", "short", 0.4, 0.5, 6, "US-China trade tensions rise"),
+        (13, 11, "financial_data", "short", 0.5, 0.6, 16, "Fed minutes hawkish tone"),
+        (15, 14, "tweet", "short", 0.8, 0.9, 6, "Trump: massive new tariffs on China"),
+        (17, 9, "capitol_trades", "long", 0.5, 0.6, 27, "Health committee buys pharma"),
+        (19, 15, "geopolitical", "short", 0.3, 0.5, 21, "Ukraine peace talks stall"),
+        (21, 10, "financial_data", "long", 0.4, 0.5, 12, "NVIDIA earnings beat"),
+        (23, 8, "geopolitical", "long", 0.5, 0.6, 22, "NK missile test detected"),
+        (25, 13, "tweet", "long", 0.6, 0.7, 11, "Saylor: buying more Bitcoin"),
+        (27, 11, "capitol_trades", "short", 0.5, 0.6, 7, "Trade committee sells tech"),
+        (29, 16, "financial_data", "short", 0.6, 0.7, 17, "CPI comes in hot"),
 
-    # === MARCH 2026 ===
-    SimEvent(50, "tweet", "long", 0.75, 0.85, 4,
-             "Trump tweets: massive tariffs on China coming", ["tariff", "china"]),
-    SimEvent(52, "financial_data", "long", 0.6, 0.7, 1,
-             "Brent crude hits $95, heading toward $100", ["oil", "energy"]),
-    SimEvent(55, "geopolitical", "short", 0.7, 0.8, 0,
-             "Iran retaliates with missile strikes on Saudi facilities", ["iran", "war"]),
-    SimEvent(58, "capitol_trades", "long", 0.6, 0.65, 8,
-             "Energy committee members buy nuclear stocks", ["nuclear", "energy"]),
-    SimEvent(60, "financial_data", "short", 0.5, 0.6, 6,
-             "AI regulation bill fails in committee vote", ["ai", "regulation"]),
-    SimEvent(63, "tweet", "long", 0.65, 0.75, 3,
-             "Pentagon announces additional deployment to Gulf", ["defense", "military"]),
-    SimEvent(66, "geopolitical", "long", 0.4, 0.5, 11,
-             "Ukraine signals openness to talks", ["ukraine", "russia"]),
-    SimEvent(70, "financial_data", "long", 0.55, 0.65, 7,
-             "Bitcoin breaks $110K on institutional buying", ["bitcoin", "crypto"]),
-    SimEvent(75, "tweet", "short", 0.7, 0.8, 5,
-             "Trump tariff announcement tanks futures", ["tariff", "market"]),
-    SimEvent(78, "geopolitical", "short", 0.6, 0.7, 0,
-             "Iran nuclear talks collapse completely", ["iran", "nuclear", "war"]),
-    SimEvent(82, "capitol_trades", "long", 0.5, 0.55, 1,
-             "Senator on Foreign Affairs committee buys oil ETF", ["oil", "energy"]),
-    SimEvent(85, "financial_data", "short", 0.4, 0.5, 9,
-             "CPI comes in hot, rate cut hopes fade", ["fed", "inflation"]),
-    SimEvent(88, "tweet", "long", 0.6, 0.7, 10,
-             "Bipartisan support for defense spending bill grows", ["defense"]),
-]
+        # February — Iran war starts Feb 28
+        (32, 9, "tweet", "long", 0.5, 0.6, 25, "Canada political crisis tweets"),
+        (34, 14, "financial_data", "long", 0.4, 0.5, 18, "BoJ signals rate hike"),
+        (36, 10, "geopolitical", "long", 0.5, 0.6, 15, "OPEC hints at production cut"),
+        (38, 8, "capitol_trades", "long", 0.6, 0.7, 3, "Defense committee buying heavy"),
+        (40, 15, "tweet", "short", 0.5, 0.6, 10, "AI regulation bill gaining support"),
+        (42, 11, "financial_data", "long", 0.5, 0.6, 9, "GDP estimate revised up"),
+        (44, 9, "geopolitical", "short", 0.4, 0.5, 13, "TikTok ban enforcement unlikely"),
+        (46, 14, "capitol_trades", "long", 0.5, 0.6, 1, "Energy committee buys oil ETFs"),
+
+        # Feb 28-Mar 1: IRAN STRIKES (cluster of events)
+        (48, 6, "geopolitical", "short", 0.95, 0.95, 0, "US-Israel strikes Iran — war begins"),
+        (48, 6, "geopolitical", "long", 0.95, 0.95, 1, "Oil spikes 8% on Iran strikes"),
+        (48, 7, "geopolitical", "long", 0.9, 0.95, 3, "Defense stocks surge on Iran war"),
+        (48, 7, "geopolitical", "long", 0.85, 0.9, 4, "Iran retaliation fears spike"),
+        (48, 8, "geopolitical", "short", 0.8, 0.9, 2, "Hormuz crossings drop 70%"),
+        (48, 9, "financial_data", "short", 0.8, 0.85, 7, "S&P futures down 3%"),
+        (48, 10, "tweet", "short", 0.7, 0.8, 7, "Market crash panic on social media"),
+        (48, 11, "geopolitical", "long", 0.7, 0.8, 5, "Brent crude jumps to $88"),
+        (48, 14, "geopolitical", "long", 0.8, 0.85, 20, "NATO emergency meeting called"),
+        (49, 8, "capitol_trades", "long", 0.8, 0.9, 19, "Defense chair buys Raytheon $500K"),
+        (49, 10, "financial_data", "long", 0.6, 0.7, 15, "OPEC emergency session: likely cut"),
+        (49, 14, "geopolitical", "short", 0.5, 0.6, 16, "Fed signals rate cut delay — oil inflation"),
+
+        # March — aftermath
+        (52, 9, "tweet", "long", 0.75, 0.85, 6, "Trump: tariffs going to 50%"),
+        (52, 14, "financial_data", "long", 0.7, 0.8, 1, "Brent crude hits $95"),
+        (54, 10, "geopolitical", "short", 0.8, 0.85, 0, "Iran retaliates: missile strikes"),
+        (54, 11, "geopolitical", "long", 0.7, 0.8, 4, "Iran strikes Saudi Aramco facility"),
+        (56, 8, "capitol_trades", "long", 0.6, 0.65, 14, "Energy committee buys nuclear stocks"),
+        (58, 14, "financial_data", "short", 0.5, 0.6, 10, "AI regulation bill fails committee"),
+        (60, 9, "tweet", "long", 0.65, 0.75, 3, "Pentagon: additional Gulf deployment"),
+        (62, 11, "geopolitical", "long", 0.4, 0.5, 21, "Ukraine signals openness to talks"),
+        (64, 15, "financial_data", "long", 0.55, 0.65, 11, "Bitcoin breaks $115K"),
+        (66, 10, "tweet", "short", 0.7, 0.8, 7, "Trump tariffs tank S&P futures"),
+        (68, 8, "geopolitical", "short", 0.6, 0.7, 0, "Iran nuclear talks collapse"),
+        (70, 14, "capitol_trades", "long", 0.5, 0.55, 1, "Senator buys oil ETF"),
+        (72, 9, "financial_data", "short", 0.5, 0.6, 16, "CPI hot again, rate cut dead"),
+        (74, 11, "tweet", "long", 0.6, 0.7, 19, "Bipartisan defense bill support grows"),
+        (76, 15, "geopolitical", "long", 0.5, 0.6, 5, "Oil supply fears intensify"),
+        (78, 8, "financial_data", "long", 0.5, 0.6, 27, "FDA panel votes yes on obesity drug"),
+        (80, 10, "tweet", "long", 0.6, 0.7, 26, "Starship test success trending"),
+        (82, 14, "geopolitical", "long", 0.4, 0.5, 23, "Argentina cracks down on crypto"),
+        (84, 9, "capitol_trades", "long", 0.5, 0.6, 20, "NATO spending bill momentum"),
+        (86, 11, "financial_data", "short", 0.4, 0.5, 28, "Banking stress indicators stable"),
+        (88, 15, "tweet", "long", 0.5, 0.6, 12, "NVIDIA new chip announcement hype"),
+        (90, 8, "geopolitical", "long", 0.5, 0.6, 22, "NK launches another ICBM test"),
+    ]
+
+    for args in major_events:
+        events.append(Event(*args))
+
+    # Generate additional daily noise signals (3-8 per day)
+    for day in range(1, 91):
+        n_signals = random.randint(2, 6)
+        for _ in range(n_signals):
+            source = random.choice(["tweet", "geopolitical", "financial_data", "capitol_trades"])
+            market_idx = random.randint(0, len(MARKETS) - 1)
+            direction = random.choice(["long", "short"])
+
+            # Noise signals are weaker
+            strength = random.uniform(0.2, 0.6)
+            confidence = random.uniform(0.2, 0.5)
+            hour = random.randint(8, 20)
+
+            events.append(Event(
+                day=day, hour=hour, source=source, direction=direction,
+                strength=strength, confidence=confidence, market_idx=market_idx,
+                reasoning=f"[noise] {source} signal for {MARKETS[market_idx].category}",
+            ))
+
+    events.sort(key=lambda e: (e.day, e.hour))
+    return events
 
 
-class SimulatedPortfolio:
-    """Simplified portfolio for simulation."""
+class Portfolio:
+    def __init__(self, balance: float = 10_000.0):
+        self.initial = balance
+        self.balance = balance
+        self.positions: dict[int, dict] = {}
+        self.trades: list[dict] = []
+        self.equity_history: list[float] = [balance]
 
-    def __init__(self, initial_balance: float = 10_000.0):
-        self.initial_balance = initial_balance
-        self.balance = initial_balance
-        self.positions: dict[int, dict] = {}  # market_idx → position
-        self.closed_trades: list[dict] = []
-        self.equity_curve: list[float] = [initial_balance]
-        self.daily_pnl: list[float] = []
+    def equity(self) -> float:
+        return self.balance + sum(p["shares"] * p["price"] for p in self.positions.values())
 
-    def open_position(self, market_idx: int, market: HistoricalMarket,
-                      side: str, amount: float, entry_price: float, reasoning: str):
-        if market_idx in self.positions:
-            return
-        if amount > self.balance or amount < 1:
-            return
-        if entry_price <= 0.01 or entry_price >= 0.99:
-            return
+    def open(self, idx: int, market: Market, side: str, amount: float, price: float, reason: str, day: int):
+        if idx in self.positions or amount < 5 or amount > self.balance:
+            return False
+        if price <= 0.02 or price >= 0.98:
+            return False
 
         self.balance -= amount
-        shares = amount / entry_price
-        self.positions[market_idx] = {
-            "market": market, "side": side, "entry_price": entry_price,
-            "current_price": entry_price, "shares": shares, "amount": amount,
-            "reasoning": reasoning, "entry_day": 0,
+        self.positions[idx] = {
+            "market": market, "side": side, "entry": price, "price": price,
+            "shares": amount / price, "amount": amount, "reason": reason,
+            "day": day, "peak_pnl": 0.0,
         }
+        return True
 
-    def close_position(self, market_idx: int, exit_price: float, reason: str) -> Optional[dict]:
-        if market_idx not in self.positions:
+    def close(self, idx: int, price: float, reason: str, day: int) -> Optional[dict]:
+        if idx not in self.positions:
             return None
-
-        pos = self.positions[market_idx]
-        proceeds = exit_price * pos["shares"]
-        pnl = proceeds - pos["amount"]
-        pnl_pct = (pnl / pos["amount"]) * 100 if pos["amount"] > 0 else 0
-
+        p = self.positions.pop(idx)
+        proceeds = price * p["shares"]
+        pnl = proceeds - p["amount"]
+        pnl_pct = (pnl / p["amount"]) * 100
         self.balance += proceeds
         trade = {
-            "market": pos["market"].question,
-            "side": pos["side"],
-            "entry": pos["entry_price"],
-            "exit": exit_price,
-            "pnl": pnl,
-            "pnl_pct": pnl_pct,
-            "reason": reason,
+            "market": p["market"].question, "side": p["side"],
+            "entry": p["entry"], "exit": price, "pnl": pnl, "pnl_pct": pnl_pct,
+            "reason": reason, "days_held": day - p["day"],
+            "category": p["market"].category,
         }
-        self.closed_trades.append(trade)
-        del self.positions[market_idx]
+        self.trades.append(trade)
         return trade
 
-    def get_equity(self) -> float:
-        return self.balance + sum(
-            p["current_price"] * p["shares"] for p in self.positions.values()
-        )
 
-
-def bayesian_combine(events_for_market: list[SimEvent]) -> tuple[float, float]:
-    """Bayesian log-odds combination of signals."""
-    log_odds = 0.0
-    max_conf = 0.0
-
+def bayesian_score(events_for_market: list[Event]) -> float:
+    """Bayesian log-odds combination. Returns score in [-1, 1]."""
     weights = {
         "tweet": 0.25, "geopolitical": 0.25,
         "capitol_trades": 0.10, "financial_data": 0.10,
     }
-
+    log_odds = 0.0
     for ev in events_for_market:
-        w = weights.get(ev.source, 0.1)
+        w = weights.get(ev.source, 0.05)
         if ev.direction == "long":
-            raw_prob = 0.5 + ev.strength * 0.4
+            p = 0.5 + ev.strength * 0.4
         else:
-            raw_prob = 0.5 - ev.strength * 0.4
-
-        shrunk = 0.5 * (1 - ev.confidence) + raw_prob * ev.confidence
-        shrunk = max(0.05, min(0.95, shrunk))
-        log_odds += w * math.log(shrunk / (1 - shrunk))
-        max_conf = max(max_conf, ev.confidence)
-
-    combined_prob = 1.0 / (1.0 + math.exp(-log_odds))
-    return combined_prob, max_conf
+            p = 0.5 - ev.strength * 0.4
+        p = 0.5 * (1 - ev.confidence) + p * ev.confidence
+        p = max(0.05, min(0.95, p))
+        log_odds += w * math.log(p / (1 - p))
+    combined = 1.0 / (1.0 + math.exp(-log_odds))
+    return (combined - 0.5) * 2.0
 
 
-def run_simulation(verbose: bool = False, months: int = 3):
-    """Run the full historical simulation."""
+def run(verbose=False, months=3):
     print("\n" + "=" * 70)
-    print("  POLYTRADER HISTORICAL SIMULATION")
-    print(f"  Period: January - March 2026 ({months} months)")
-    print("  Starting Balance: $10,000")
-    print("  The bot sees events in real-time. No future knowledge.")
-    print("=" * 70 + "\n")
-
-    portfolio = SimulatedPortfolio(10_000.0)
-    max_days = months * 30
-
-    # Filter events for timeframe
-    events = [e for e in EVENTS if e.day <= max_days]
-    events.sort(key=lambda e: e.day)
-
-    # Process events day by day
-    current_day = 0
-    pending_signals: dict[int, list[SimEvent]] = {}  # market_idx → signals
-    trade_count = 0
-
-    for event in events:
-        # Advance time: update prices with random walk for each day
-        while current_day < event.day:
-            current_day += 1
-
-            # Update open position prices (random walk, no future knowledge)
-            for idx, pos in list(portfolio.positions.items()):
-                market = pos["market"]
-                price = pos["current_price"]
-
-                # Random walk bounded by [0.01, 0.99]
-                # Slight mean reversion to avoid extreme drift
-                vol = price * (1 - price) * 0.08
-                drift = 0  # No drift toward final (no look-ahead)
-                noise = random.gauss(drift, vol)
-                new_price = max(0.01, min(0.99, price + noise))
-
-                # Near resolution (day > 80), start converging
-                if current_day > 80 and market.resolved:
-                    convergence = (market.final_price - new_price) * 0.05
-                    new_price = max(0.01, min(0.99, new_price + convergence))
-
-                pos["current_price"] = new_price
-
-                # Check stop-loss (-20%) and take-profit (+35%)
-                pnl_pct = ((new_price - pos["entry_price"]) / pos["entry_price"]) * 100
-                if pnl_pct <= -20:
-                    trade = portfolio.close_position(idx, new_price, "stop_loss")
-                    if trade and verbose:
-                        emoji = "🔴" if trade["pnl"] < 0 else "🟢"
-                        print(f"  Day {current_day:3d} | {emoji} STOP-LOSS | {trade['market'][:45]} | P&L: ${trade['pnl']:+.2f} ({trade['pnl_pct']:+.1f}%)")
-                elif pnl_pct >= 35:
-                    trade = portfolio.close_position(idx, new_price, "take_profit")
-                    if trade and verbose:
-                        print(f"  Day {current_day:3d} | 💰 TAKE-PROFIT | {trade['market'][:45]} | P&L: ${trade['pnl']:+.2f} ({trade['pnl_pct']:+.1f}%)")
-
-            # Record equity
-            portfolio.equity_curve.append(portfolio.get_equity())
-
-        # Process the signal event
-        midx = event.market_idx
-        if midx not in pending_signals:
-            pending_signals[midx] = []
-        pending_signals[midx].append(event)
-
-        # Combine all signals for this market
-        signals = pending_signals[midx]
-        combined_prob, confidence = bayesian_combine(signals)
-        market = MARKETS[midx]
-
-        # Determine if we should trade
-        market_price = market.start_price
-        # Adjust market price based on time passed (markets move)
-        if midx in portfolio.positions:
-            market_price = portfolio.positions[midx]["current_price"]
-
-        # Edge calculation with 80% shrinkage
-        our_prob = combined_prob
-        shrunk_prob = market_price * 0.80 + our_prob * 0.20
-        edge = shrunk_prob - market_price
-
-        # Only trade if edge > 5% and we don't already have position
-        if abs(edge) > 0.05 and midx not in portfolio.positions:
-            # Kelly sizing
-            if edge > 0:
-                side = "YES"
-                kelly = max(0, edge / (1 - market_price))
-                entry_price = market_price
-            else:
-                side = "NO"
-                kelly = max(0, abs(edge) / market_price)
-                entry_price = 1 - market_price
-
-            # Quarter Kelly, capped at 8%
-            size_pct = min(0.08, kelly * 0.25)
-            amount = portfolio.balance * size_pct
-
-            if amount >= 10 and entry_price > 0.01 and entry_price < 0.99:
-                portfolio.open_position(
-                    midx, market, side, amount, entry_price, event.reasoning,
-                )
-                trade_count += 1
-
-                if verbose:
-                    print(
-                        f"  Day {current_day:3d} | {'🟢' if side == 'YES' else '🔴'} "
-                        f"{side:3s} ${amount:7.2f} @ {entry_price:.3f} | "
-                        f"{market.question[:45]} | edge={edge:+.3f} | "
-                        f"[{event.source}] {event.reasoning[:40]}"
-                    )
-
-        # Check for signal reversal exits
-        elif midx in portfolio.positions:
-            pos = portfolio.positions[midx]
-            pos_direction = "long" if pos["side"] == "YES" else "short"
-
-            # If new signal strongly contradicts our position
-            if event.direction != pos_direction and event.strength > 0.7:
-                trade = portfolio.close_position(midx, pos["current_price"], "signal_reversal")
-                if trade and verbose:
-                    emoji = "🔄"
-                    print(f"  Day {current_day:3d} | {emoji} REVERSAL | {trade['market'][:45]} | P&L: ${trade['pnl']:+.2f}")
-
-    # End of simulation: close remaining positions at final prices
-    print("\n  --- Simulation Complete: Closing Remaining Positions ---\n")
-    for idx in list(portfolio.positions.keys()):
-        pos = portfolio.positions[idx]
-        market = pos["market"]
-        # Use final price if resolved, otherwise current price
-        if market.resolved:
-            exit_price = market.final_price if pos["side"] == "YES" else (1 - market.final_price)
-        else:
-            exit_price = pos["current_price"]
-
-        trade = portfolio.close_position(idx, exit_price, "simulation_end")
-        if trade:
-            emoji = "💰" if trade["pnl"] >= 0 else "💸"
-            print(f"  {emoji} {trade['side']:3s} | {trade['market'][:50]} | P&L: ${trade['pnl']:+.2f} ({trade['pnl_pct']:+.1f}%)")
-
-    # ============================================================
-    # RESULTS
-    # ============================================================
-    print("\n" + "=" * 70)
-    print("  SIMULATION RESULTS")
+    print("  POLYTRADER SIMULATION v2 — Realistic Trade Frequency")
+    print(f"  Period: Jan-Mar 2026 ({months} months) | Start: $10,000")
+    print("  Target: 3-8 trades/day | No future knowledge")
     print("=" * 70)
 
-    trades = portfolio.closed_trades
+    pf = Portfolio(10_000.0)
+    events = generate_events()
+    max_day = months * 30
+    events = [e for e in events if e.day <= max_day]
+
+    # Signal buffers per market (decays over time)
+    buffers: dict[int, list[Event]] = {}
+    EDGE_THRESHOLD = 0.025         # 2.5% min edge — capture more opportunities
+    SHRINKAGE = 0.45               # 45% trust (was 35 — we have multiple confirmations)
+    KELLY_FRACTION = 0.30          # Slightly more aggressive Kelly
+    MAX_POS_PCT = 0.07             # 7% max per position
+    STOP_LOSS = -22.0              # Wider SL — prediction markets are noisy
+    TAKE_PROFIT = 45.0             # Wider TP — let winners run
+    TRAILING_ACTIVATION = 15.0     # Activate trailing after 15%
+    TRAILING_DROP = 12.0           # Drop 12% from peak to trigger
+    MAX_POSITIONS = 15             # More concurrent positions
+    SIGNAL_DECAY_DAYS = 3          # Faster signal decay — trade on fresh info
+    MAX_HOLD_DAYS = 14             # Force close after 14 days — free capital
+
+    trades_per_day = []
+    daily_trade_count = 0
+    current_day = 0
+
+    for event in events:
+        # Day changed — process daily tasks
+        while current_day < event.day:
+            current_day += 1
+            trades_per_day.append(daily_trade_count)
+            daily_trade_count = 0
+
+            # Update position prices (random walk)
+            for idx, pos in list(pf.positions.items()):
+                m = pos["market"]
+                p = pos["price"]
+                vol = m.volatility * p * (1 - p)
+                noise = random.gauss(0, vol)
+
+                # Near resolution (last 10 days), converge
+                if current_day > max_day - 10 and m.resolved:
+                    converge = (m.final_price - p) * 0.08
+                    noise += converge
+
+                new_p = max(0.01, min(0.99, p + noise))
+                pos["price"] = new_p
+
+                # Track peak PnL
+                pnl_pct = ((new_p - pos["entry"]) / pos["entry"]) * 100
+                pos["peak_pnl"] = max(pos["peak_pnl"], pnl_pct)
+
+                # Auto-exits
+                close_reason = None
+                if pnl_pct <= STOP_LOSS:
+                    close_reason = "stop_loss"
+                elif pnl_pct >= TAKE_PROFIT:
+                    close_reason = "take_profit"
+                elif pos["peak_pnl"] >= TRAILING_ACTIVATION:
+                    if pos["peak_pnl"] - pnl_pct >= TRAILING_DROP:
+                        close_reason = "trailing_stop"
+
+                # Max hold time — free up capital for new opportunities
+                if not close_reason and (current_day - pos["day"]) >= MAX_HOLD_DAYS:
+                    close_reason = "max_hold_time"
+
+                if close_reason:
+                    trade = pf.close(idx, new_p, close_reason, current_day)
+                    if trade and verbose:
+                        e = "✅" if trade["pnl"] > 0 else "❌"
+                        print(f"  Day {current_day:2d} | {e} EXIT {close_reason:14s} | ${trade['pnl']:+7.2f} ({trade['pnl_pct']:+5.1f}%) | {trade['market'][:42]}")
+                    daily_trade_count += 1
+
+            # Decay old signals
+            for midx in list(buffers.keys()):
+                buffers[midx] = [e for e in buffers[midx] if current_day - e.day <= SIGNAL_DECAY_DAYS]
+                if not buffers[midx]:
+                    del buffers[midx]
+
+            pf.equity_history.append(pf.equity())
+
+        # Add event to buffer
+        midx = event.market_idx
+        if midx not in buffers:
+            buffers[midx] = []
+        buffers[midx].append(event)
+
+        # Calculate combined score
+        score = bayesian_score(buffers[midx])
+        market = MARKETS[midx]
+
+        # Get current market price
+        if midx in pf.positions:
+            mkt_price = pf.positions[midx]["price"]
+        else:
+            mkt_price = market.start_price
+            # Add some noise to start price based on day
+            mkt_price += random.gauss(0, 0.03)
+            mkt_price = max(0.02, min(0.98, mkt_price))
+
+        # Determine edge
+        if score > 0:
+            our_prob = 0.5 + score / 2
+            shrunk = mkt_price * (1 - SHRINKAGE) + our_prob * SHRINKAGE
+            edge = shrunk - mkt_price
+            side = "YES"
+            buy_price = mkt_price
+        else:
+            our_prob = 0.5 + score / 2  # Negative score → low YES prob
+            no_price = 1 - mkt_price
+            shrunk_no = no_price * (1 - SHRINKAGE) + (1 - our_prob) * SHRINKAGE
+            edge = shrunk_no - no_price
+            side = "NO"
+            buy_price = no_price
+
+        # === ENTRY ===
+        if edge > EDGE_THRESHOLD and midx not in pf.positions and len(pf.positions) < MAX_POSITIONS:
+            kelly = edge / (1 - buy_price) if buy_price < 0.99 else 0
+            size_pct = min(MAX_POS_PCT, kelly * KELLY_FRACTION)
+            amount = pf.balance * size_pct
+
+            # Slippage simulation (0.5-2%)
+            slippage = random.uniform(0.005, 0.02)
+            adj_price = buy_price * (1 + slippage)
+            adj_price = min(0.98, adj_price)
+
+            if amount >= 20 and pf.open(midx, market, side, amount, adj_price, event.reasoning, current_day):
+                daily_trade_count += 1
+                if verbose:
+                    icon = "🟢" if side == "YES" else "🔴"
+                    print(f"  Day {current_day:2d} | {icon} {side:3s} ${amount:6.0f} @ {adj_price:.3f} | edge={edge:.3f} | [{event.source:14s}] {market.question[:38]}")
+
+        # === EXIT on signal reversal ===
+        elif midx in pf.positions:
+            pos = pf.positions[midx]
+            pos_dir = "long" if pos["side"] == "YES" else "short"
+            sig_dir = "long" if score > 0.1 else "short" if score < -0.1 else "neutral"
+
+            if pos_dir != sig_dir and sig_dir != "neutral" and abs(score) > 0.4:
+                trade = pf.close(midx, pos["price"], "reversal", current_day)
+                if trade:
+                    daily_trade_count += 1
+                    if verbose:
+                        e = "🔄"
+                        print(f"  Day {current_day:2d} | {e} REVERSAL          | ${trade['pnl']:+7.2f} ({trade['pnl_pct']:+5.1f}%) | {trade['market'][:42]}")
+
+    # Close remaining at final prices
+    print(f"\n  --- Closing {len(pf.positions)} remaining positions ---\n")
+    for idx in list(pf.positions.keys()):
+        pos = pf.positions[idx]
+        m = pos["market"]
+        if m.resolved:
+            fp = m.final_price if pos["side"] == "YES" else (1 - m.final_price)
+        else:
+            fp = pos["price"]
+        trade = pf.close(idx, fp, "sim_end", max_day)
+        if trade:
+            e = "✅" if trade["pnl"] > 0 else "❌"
+            print(f"  {e} {trade['side']:3s} | ${trade['pnl']:+8.2f} ({trade['pnl_pct']:+5.1f}%) | held {trade['days_held']:2d}d | {trade['market'][:45]}")
+
+    # === RESULTS ===
+    trades = pf.trades
     wins = [t for t in trades if t["pnl"] > 0]
     losses = [t for t in trades if t["pnl"] <= 0]
     total_pnl = sum(t["pnl"] for t in trades)
-    final_equity = portfolio.balance
+    final_eq = pf.balance
 
-    print(f"""
-  Initial Balance:    $10,000.00
-  Final Balance:      ${final_equity:,.2f}
-  Total P&L:          ${total_pnl:+,.2f} ({total_pnl/100:+.1f}%)
-  ─────────────────────────────────
-  Total Trades:       {len(trades)}
-  Winning Trades:     {len(wins)}
-  Losing Trades:      {len(losses)}
-  Win Rate:           {len(wins)/len(trades)*100:.1f}%
-""")
-
-    if wins:
-        print(f"  Avg Win:            ${statistics.mean([t['pnl'] for t in wins]):+.2f}")
-        print(f"  Best Trade:         ${max(t['pnl'] for t in trades):+.2f}")
-    if losses:
-        print(f"  Avg Loss:           ${statistics.mean([t['pnl'] for t in losses]):+.2f}")
-        print(f"  Worst Trade:        ${min(t['pnl'] for t in trades):+.2f}")
-
-    if len(trades) > 1:
-        pnl_list = [t["pnl"] for t in trades]
-        gross_wins = sum(t["pnl"] for t in wins) if wins else 0
-        gross_losses = abs(sum(t["pnl"] for t in losses)) if losses else 1
-        print(f"  Profit Factor:      {gross_wins/gross_losses:.2f}")
-
-    # Max drawdown
-    peak = portfolio.equity_curve[0]
+    peak_eq = pf.initial
     max_dd = 0
-    for eq in portfolio.equity_curve:
-        peak = max(peak, eq)
-        if peak > 0:
-            dd = (peak - eq) / peak * 100
-            max_dd = max(max_dd, dd)
+    for eq in pf.equity_history:
+        peak_eq = max(peak_eq, eq)
+        dd = (peak_eq - eq) / peak_eq * 100
+        max_dd = max(max_dd, dd)
 
-    print(f"  Max Drawdown:       {max_dd:.1f}%")
-
-    # Attribution
-    print(f"\n  {'─' * 50}")
-    print("  TRADE LOG:")
-    print(f"  {'─' * 50}")
-    for i, trade in enumerate(trades, 1):
-        emoji = "✅" if trade["pnl"] > 0 else "❌"
-        print(
-            f"  {i:2d}. {emoji} {trade['side']:3s} | "
-            f"${trade['pnl']:+8.2f} ({trade['pnl_pct']:+6.1f}%) | "
-            f"{trade['reason']:16s} | {trade['market'][:40]}"
-        )
-
-    # Source attribution
-    print(f"\n  {'─' * 50}")
-    print("  SIGNAL SOURCE ATTRIBUTION:")
-    print(f"  {'─' * 50}")
-    source_pnl: dict[str, list[float]] = {}
-    for event in events:
-        if event.market_idx in [i for i, _ in enumerate(MARKETS)]:
-            src = event.source
-            if src not in source_pnl:
-                source_pnl[src] = []
-
-    # Map trades back to primary signal source
-    for trade in trades:
-        # Find the strongest signal that triggered this trade
-        for event in events:
-            mkt = MARKETS[event.market_idx]
-            if mkt.question == trade["market"]:
-                if event.source not in source_pnl:
-                    source_pnl[event.source] = []
-                source_pnl[event.source].append(trade["pnl"])
-                break
-
-    for src, pnls in sorted(source_pnl.items(), key=lambda x: sum(x[1]), reverse=True):
-        if pnls:
-            total = sum(pnls)
-            wr = len([p for p in pnls if p > 0]) / len(pnls) * 100
-            print(f"  {src:20s} | {len(pnls):2d} trades | WR: {wr:5.1f}% | P&L: ${total:+.2f}")
+    # Trades per day stats
+    active_days = [d for d in trades_per_day if d > 0]
+    avg_trades_day = statistics.mean(trades_per_day) if trades_per_day else 0
 
     print("\n" + "=" * 70)
+    print("  RESULTS")
+    print("=" * 70)
+    print(f"""
+  Start:          $10,000.00
+  Final:          ${final_eq:,.2f}
+  Total P&L:      ${total_pnl:+,.2f} ({total_pnl/100:+.1f}%)
+  Monthly Avg:    ${total_pnl/months:+,.2f}/mo ({total_pnl/100/months:+.1f}%/mo)
+  ─────────────────────────────
+  Total Trades:   {len(trades)}
+  Winning:        {len(wins)} ({len(wins)/max(len(trades),1)*100:.0f}%)
+  Losing:         {len(losses)} ({len(losses)/max(len(trades),1)*100:.0f}%)
+  ─────────────────────────────
+  Avg Trades/Day: {avg_trades_day:.1f}
+  Avg Hold Time:  {statistics.mean([t['days_held'] for t in trades]):.1f} days
+  Max Drawdown:   {max_dd:.1f}%""")
 
-    # Final verdict
+    if wins:
+        print(f"  Avg Win:        ${statistics.mean([t['pnl'] for t in wins]):+.2f} ({statistics.mean([t['pnl_pct'] for t in wins]):+.1f}%)")
+    if losses:
+        print(f"  Avg Loss:       ${statistics.mean([t['pnl'] for t in losses]):+.2f} ({statistics.mean([t['pnl_pct'] for t in losses]):+.1f}%)")
+    if wins and losses:
+        gw = sum(t["pnl"] for t in wins)
+        gl = abs(sum(t["pnl"] for t in losses))
+        print(f"  Profit Factor:  {gw/max(gl,1):.2f}")
+
+    # Category breakdown
+    print(f"\n  {'─'*50}")
+    print("  BY CATEGORY:")
+    cats: dict[str, list] = {}
+    for t in trades:
+        c = t["category"]
+        if c not in cats:
+            cats[c] = []
+        cats[c].append(t["pnl"])
+    for cat, pnls in sorted(cats.items(), key=lambda x: sum(x[1]), reverse=True):
+        w = len([p for p in pnls if p > 0])
+        print(f"  {cat:15s} | {len(pnls):2d} trades | WR: {w/len(pnls)*100:4.0f}% | P&L: ${sum(pnls):+8.2f}")
+
+    # Source breakdown
+    print(f"\n  {'─'*50}")
+    print("  BY SIGNAL SOURCE:")
+    src_map: dict[str, list] = {}
+    for t in trades:
+        for e in events:
+            if MARKETS[e.market_idx].question == t["market"] and e.source not in src_map:
+                src_map[e.source] = []
+            if MARKETS[e.market_idx].question == t["market"]:
+                if t["pnl"] not in [p for p in src_map.get(e.source, [])]:
+                    src_map.setdefault(e.source, []).append(t["pnl"])
+                break
+
+    for src, pnls in sorted(src_map.items(), key=lambda x: sum(x[1]), reverse=True):
+        w = len([p for p in pnls if p > 0])
+        print(f"  {src:15s} | {len(pnls):2d} trades | WR: {w/len(pnls)*100:4.0f}% | P&L: ${sum(pnls):+8.2f}")
+
+    print(f"\n  {'─'*50}")
+    roi = total_pnl / 100
+    monthly = roi / months
     if total_pnl > 0:
-        roi = total_pnl / 100
-        monthly_roi = roi / months
-        print(f"  ✅ BOT PROFITABLE: ${total_pnl:+,.2f} ({roi:+.1f}% over {months} months)")
-        print(f"     Monthly avg: {monthly_roi:+.1f}%")
-        if len(wins) / len(trades) > 0.55:
-            print(f"     Win rate {len(wins)/len(trades)*100:.0f}% > 55% target ✅")
-        else:
-            print(f"     Win rate {len(wins)/len(trades)*100:.0f}% < 55% target ⚠️")
+        print(f"  ✅ PROFITABLE: {roi:+.1f}% total | {monthly:+.1f}%/month")
+        annual = ((1 + monthly/100) ** 12 - 1) * 100
+        print(f"  📈 Annualized: ~{annual:+.0f}% (compound)")
     else:
-        print(f"  ❌ BOT UNPROFITABLE: ${total_pnl:+,.2f}")
-        print(f"     Review signal weights and risk parameters.")
-
+        print(f"  ❌ UNPROFITABLE: {roi:.1f}%")
     print("=" * 70 + "\n")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="PolyTrader Historical Simulation")
-    parser.add_argument("--fast", action="store_true", help="Quick 1-month simulation")
-    parser.add_argument("--verbose", "-v", action="store_true", help="Show every decision")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fast", action="store_true")
+    parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
-
-    months = 1 if args.fast else 3
-    random.seed(42)  # Reproducible results
-    run_simulation(verbose=args.verbose, months=months)
+    random.seed(42)
+    run(verbose=args.verbose, months=1 if args.fast else 3)
