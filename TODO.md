@@ -61,70 +61,29 @@ Son güncelleme: 24 Mart 2026
 
 ## YAPILACAKLAR
 
-### Öncelik 1: Kritik Eksikler (Canlıya Geçmeden Önce)
+### ~~Öncelik 1: Kritik Eksikler~~ (TAMAMLANDI)
 
-- [ ] **Backtesting Modülü**
-  - Tarihsel Polymarket verileri üzerinde strateji testi
-  - Referans: [Trade-With-Claude/cbt-framework](https://github.com/Trade-With-Claude/cbt-framework)
-  - Win rate, Sharpe, max drawdown doğrulaması
-  - Paper trading'den önce strateji validasyonu
+- [x] **Backtesting Modülü** — CSV import, full pipeline simulation, attribution raporu
+- [x] **Tweet Güvenilirliği** — Multi-source: Nitter → Apify → RSS-Bridge + health monitoring
+- [x] **Capitol Trades Tarih Parsing** — Gerçek tarih parse, 7 gün staleness filtresi
+- [x] **Graceful Shutdown** — SIGINT/SIGTERM handler, state flush, clean exit
+- [x] **Input Validation** — price 0-1, side YES/NO, amount > 0
 
-- [ ] **Nitter Alternatifi / Tweet Güvenilirliği**
-  - Nitter instance'ları sık kapanıyor
-  - Seçenek A: X API Basic ($100/ay)
-  - Seçenek B: Apify scraper servisi (~$10/ay)
-  - Seçenek C: [mvanhorn/last30days-skill](https://github.com/mvanhorn/last30days-skill) cross-platform
-  - Data source health check: N ardışık boş sonuçta alarm
+### ~~Öncelik 2: Profesyonel Özellikler~~ (TAMAMLANDI)
 
-- [ ] **Capitol Trades Tarih Parsing**
-  - `filed_date` ve `trade_date` API'den parse edilmeli (şu an `datetime.now()`)
-  - 7 günden eski filing'leri filtrele (fiyat zaten yansımış olabilir)
+- [x] **Cross-Platform Sentiment** — Reddit, HN, r/Polymarket aggregation + volume weighting
+- [x] **Market Regime Detection** — Volatile/calm/trending, otomatik pozisyon boyutu ayarı
+- [x] **Order Book Derinlik Kontrolü** — Trade öncesi likidite check, yetersizse boyut düşür
+- [x] **Position Scaling (Pyramid)** — %10/%20 kâr eşiklerinde kazanan pozisyona ekleme
+- [x] **Volatilite Bazlı Pozisyon Boyutu** — Per-market volatilite takibi, yüksek vol → küçük boy
+- [x] **Drawdown Recovery Modu** — %15'te yarı boy, %25'te çeyrek boy, ATH'ye dönüşte normal
 
-- [ ] **Graceful Shutdown**
-  - SIGINT/SIGTERM handler
-  - Pending write'ları flush et
-  - SQLite bağlantısını temiz kapat
-
-- [ ] **Input Validation**
-  - `open_position`: price > 0, price <= 1.0, amount > 0, side in ("YES", "NO")
-  - Tüm API response'larında null/empty check
-
-### Öncelik 2: Profesyonel Özellikler (Kârlılığı Artırmak İçin)
+### Öncelik 2B: Henüz Yapılmadı (Gelecek Faz)
 
 - [ ] **MCP Server Entegrasyonları**
   - [financial-datasets/mcp-server](https://github.com/financial-datasets/mcp-server) — SEC filings, bilanço
   - [PRISM MCP Server](https://github.com/Strykr-Prism/PRISM-MCP-Server) — 218 endpoint
   - [Alpha Vantage MCP](https://mcp.alphavantage.co/) — Gerçek zamanlı hisse verisi
-  - Capitol Trades verisi + hisse fiyatı korelasyonu
-
-- [ ] **Cross-Platform Sentiment**
-  - Reddit, YouTube, Hacker News, Telegram sentiment
-  - [mvanhorn/last30days-skill](https://github.com/mvanhorn/last30days-skill) entegrasyonu
-  - Polymarket kendi market sentiment'ı (volume/price momentum)
-
-- [ ] **Market Regime Detection**
-  - Volatil piyasa vs sakin piyasa tespiti
-  - Volatil dönemde daha küçük pozisyon, sakin dönemde daha agresif
-  - VIX benzeri prediction market volatilite endeksi
-
-- [ ] **Order Book Derinlik Kontrolü**
-  - Trade öncesinde likidite yeterliliği kontrolü
-  - Minimum $500 likidite olmayan marketlere girmeme
-  - Büyük order'ları parçalara bölerek execution
-
-- [ ] **Position Scaling**
-  - Kazanan pozisyonlara ekleme (pyramid)
-  - Kaybeden pozisyonlarda boyut küçültme
-  - Sector bazlı rebalancing
-
-- [ ] **Volatilite Bazlı Pozisyon Boyutu**
-  - Market'in tarihsel fiyat değişkenliğine göre boyut ayarla
-  - Düşük volatilite → büyük pozisyon, yüksek volatilite → küçük pozisyon
-
-- [ ] **Drawdown Recovery Modu**
-  - %20+ drawdown sonrası pozisyon boyutunu yarıya indir
-  - Yeni ATH yapana kadar muhafazakar mod
-  - Kademeli normal moda dönüş
 
 ### Öncelik 3: MiroFish ve İleri Düzey (Hafta 3-6)
 
