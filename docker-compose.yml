@@ -1,0 +1,42 @@
+version: "3.8"
+
+services:
+  polytrader:
+    build: .
+    container_name: polytrader
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PAPER_TRADES_DB=/app/data/paper_trades.db
+      - DEDUP_DB=/app/data/dedup.db
+      - AUDIT_LOG=/app/data/audit_log.jsonl
+    # Paper trading (default)
+    command: ["python3", "main.py"]
+    # Live trading: uncomment below
+    # command: ["python3", "main.py", "--live"]
+
+    # Health check: process is alive
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "main.py"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.5"
+        reservations:
+          memory: 256M
+          cpus: "0.25"
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

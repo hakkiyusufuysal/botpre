@@ -44,6 +44,7 @@ from signals.timeframe import MultiTimeframe
 from utils.audit_log import AuditLog
 from utils.dedup import BoundedDedup
 from utils.world_state import WorldState
+from dataflows.financial import FinancialDataAggregator
 
 # Setup logging
 logging.basicConfig(
@@ -118,6 +119,11 @@ class PolyTrader:
         self.world_state = WorldState()
         self.audit_log = AuditLog(log_path="./audit_log.jsonl")
 
+        # === Financial Data ===
+        self.financial = FinancialDataAggregator(
+            alpha_vantage_key=api_keys.get("alpha_vantage_key"),
+        )
+
         # === Dedup (persistent, bounded) ===
         self.tweet_dedup = BoundedDedup(max_size=10_000, db_path="./dedup.db", table="tweets")
         self.news_dedup = BoundedDedup(max_size=10_000, db_path="./dedup.db", table="news")
@@ -166,6 +172,7 @@ class PolyTrader:
                 self._position_manager_loop(),
                 self._market_scanner_loop(),
                 self._cross_sentiment_loop(),
+                self._financial_data_loop(),
                 return_exceptions=True,
             )
         except asyncio.CancelledError:
@@ -444,6 +451,43 @@ class PolyTrader:
                 logger.error(f"Cross-sentiment error: {e}")
 
             await asyncio.sleep(900)  # Every 15 minutes
+
+    async def _financial_data_loop(self):
+        """Monitor sector ETFs and macro data for prediction market signals."""
+        logger.info("Financial data monitor started (runs every 30 min)")
+
+        while not self._shutdown:
+            try:
+                # Sector ETF signals
+                sector_signals = await self.financial.get_sector_signals()
+                for ss in sector_signals:
+                    signal = Signal(
+                        source="financial_data",
+                        direction=ss.signal_direction,
+                        strength=ss.strength,
+                        confidence=min(0.7, ss.strength),
+                        polymarket_keywords=ss.related_keywords,
+                        affected_sectors=[ss.sector],
+                        reasoning=f"{ss.ticker} {ss.change_pct:+.1f}% (vol ratio: {ss.volume_ratio:.1f}x)",
+                        urgency="hours",
+                    )
+                    self.signal_combiner.add_signal(signal)
+                    self.timeframe.add_signal("financial_data", ss.signal_direction, ss.strength)
+
+                # Fear & Greed index
+                fg_score, fg_label = await self.financial.get_fear_greed_index()
+                if fg_score < 25:  # Extreme fear
+                    self.world_state.add_event(f"Fear & Greed: {fg_score} ({fg_label})", "negative", "market")
+                elif fg_score > 75:  # Extreme greed
+                    self.world_state.add_event(f"Fear & Greed: {fg_score} ({fg_label})", "positive", "market")
+
+                if sector_signals:
+                    await self._process_signals()
+
+            except Exception as e:
+                logger.error(f"Financial data error: {e}")
+
+            await asyncio.sleep(1800)  # Every 30 min
 
     async def _market_scanner_loop(self):
         """Scan for arbitrage and market opportunities."""
