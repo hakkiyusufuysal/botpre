@@ -1,0 +1,44 @@
+POLYTRADER — HIZLI KURULUM (Python + Git zaten kurulu olanlar için)
+===================================================================
+
+1. KLONLA + KUR
+───────────────
+git clone https://github.com/hakkiyusufuysal/botpre.git && cd botpre && pip3 install -r requirements.txt && cp .env.example .env
+
+2. API KEY'LERİ AYARLA
+──────────────────────
+.env dosyasını aç ve en az OPENAI_API_KEY'i doldur:
+
+  nano .env     (Linux/Mac)
+  notepad .env  (Windows)
+
+Zorunlu:
+  OPENAI_API_KEY=sk-...
+
+Telegram bildirimi istiyorsan:
+  TELEGRAM_BOT_TOKEN=...    (@BotFather'dan al)
+  TELEGRAM_CHAT_ID=...      (@userinfobot'tan al, sonra kendi botuna /start gönder)
+
+3. ÇALIŞTIR
+───────────
+python3 main.py                  # Paper trading ($10K demo)
+python3 main.py --dashboard      # Sadece dashboard
+python3 main.py --live           # Gerçek para (dikkat!)
+
+Durdurmak: Ctrl+C
+
+4. DOCKER (opsiyonel)
+─────────────────────
+docker-compose up -d             # Başlat
+docker-compose logs -f           # Loglar
+docker-compose down              # Durdur
+
+5. VPS (opsiyonel)
+──────────────────
+scp -r . user@sunucu:/opt/polytrader
+ssh user@sunucu "cd /opt/polytrader && bash deploy/setup.sh"
+# .env düzenle, sonra: sudo systemctl start polytrader
+
+6. GÜNCELLEME
+─────────────
+git pull origin main && pip3 install -r requirements.txt
