@@ -69,11 +69,15 @@ class SignalCombiner:
     Produces both ENTRY (buy) and EXIT (sell) decisions."""
 
     def __init__(self, weights: Optional[dict] = None, min_score: float = 0.6):
+        # Weights MUST match config/settings.py signal_weights
         self.weights = weights or {
             "tweet": 0.25,
-            "capitol_trades": 0.30,
+            "capitol_trades": 0.10,          # Stale info (30-45d lag)
             "geopolitical": 0.25,
-            "mirofish": 0.20,
+            "mirofish": 0.15,
+            "financial_data": 0.10,          # Sector ETFs, Fear&Greed
+            "cross_sentiment": 0.05,         # Reddit/HN
+            "ensemble": 0.10,                # LLM ensemble
         }
         self.min_score = min_score
         self._signal_buffer: list[Signal] = []

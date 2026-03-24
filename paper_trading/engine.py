@@ -228,7 +228,7 @@ class PaperTradingEngine:
             entry_price=price,
             size=size,
             current_price=price,
-            peak_price=price,
+            peak_pnl_pct=0.0,
             signal_source=signal_source,
             signal_reasoning=signal_reasoning,
             sectors=sectors or [],
