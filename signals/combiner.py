@@ -263,12 +263,15 @@ class SignalCombiner:
         else:
             return None  # Not strong enough
 
-        # Position sizing: modified Kelly Criterion
-        edge = abs(combined_score)
-        win_prob = 0.5 + edge / 2
-        odds = 1.0
-        kelly = (win_prob * odds - (1 - win_prob)) / odds
-        position_size = max(0.01, min(0.10, kelly * 0.25))
+        # Position sizing: modified Kelly Criterion for binary markets
+        # Our estimated probability comes from signal analysis
+        # Edge = our_prob - market_implied_prob
+        # For now, use combined_score as a proxy for edge magnitude
+        # Real Kelly: f = (p/price - 1) / (1/price - 1) where p=our prob, price=market price
+        # Since we don't have market price here, use conservative linear scaling
+        # Actual Kelly is applied in execution when we know the market price
+        edge = abs(combined_score) - self.min_score  # Edge above threshold
+        position_size = max(0.01, min(0.05, edge * 0.25))  # Very conservative
 
         # Signal agreement bonus
         agreeing_sources = sum(

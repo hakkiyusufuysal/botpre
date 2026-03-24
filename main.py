@@ -27,6 +27,7 @@ from dataflows.capitol_trades import CapitolTradesTracker
 from dataflows.news import GeopoliticalMonitor
 from dataflows.polymarket import PolymarketClient, Market
 from signals.combiner import SignalCombiner, Signal, TradeDecision, TradeAction, OpenPositionInfo
+from signals.attribution import PerformanceAttribution
 from paper_trading import PaperTradingEngine
 
 # Setup logging
@@ -79,6 +80,9 @@ class PolyTrader:
             initial_balance=self.config["paper_trading"]["initial_balance"],
             db_path=self.config["paper_trading"]["db_path"],
         )
+
+        # === Performance Attribution ===
+        self.attribution = PerformanceAttribution()
 
         # === State ===
         self._daily_loss = 0.0
@@ -238,6 +242,7 @@ class PolyTrader:
                 )
                 for trade in closed:
                     self._track_daily_loss(trade.pnl)
+                    self.attribution.record_trade(trade.signal_source, trade.pnl, trade.pnl_pct)
                     logger.info(
                         f"AUTO-EXIT: {trade.close_reason} | {trade.market_question[:40]} | "
                         f"P&L: ${trade.pnl:+.2f} ({trade.pnl_pct:+.1f}%)"
@@ -351,6 +356,7 @@ class PolyTrader:
         trade = self.paper_engine.close_position(market_id, pos.current_price, "signal_reversal")
         if trade:
             self._track_daily_loss(trade.pnl)
+            self.attribution.record_trade(trade.signal_source, trade.pnl, trade.pnl_pct)
 
     async def _execute_entry(self, decision: TradeDecision):
         """Open a new position."""
@@ -372,9 +378,20 @@ class PolyTrader:
         market = max(markets, key=lambda m: m.liquidity)
         logger.info(f"Matched: {market.question} (liquidity: ${market.liquidity:,.0f})")
 
-        # Calculate position size
+        # Calculate position size using proper Kelly with market price
+        from dataflows.polymarket.client import PolymarketClient as PMC
+        market_price = market.outcome_prices[0] if decision.action == TradeAction.LONG else (
+            market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
+        )
+        # Our estimated probability: scale combined_score to probability
+        estimated_prob = 0.5 + decision.combined_score / 2  # Map [-1,1] → [0,1]
+        if decision.action == TradeAction.SHORT:
+            estimated_prob = 1 - estimated_prob  # Flip for NO side
+            market_price = 1 - market_price
+
+        kelly_pct = PMC.kelly_size(estimated_prob, market_price, fraction=0.25)
         total_value = self.paper_engine.balance
-        amount = total_value * decision.position_size_pct
+        amount = total_value * kelly_pct
         max_amount = total_value * self.config["trading"]["max_position_pct"]
         amount = min(amount, max_amount)
 
@@ -439,7 +456,11 @@ class PolyTrader:
         if pnl < 0:
             self._daily_loss += abs(pnl)
 
-        daily_limit = self.paper_engine.initial_balance * self.config["trading"]["daily_loss_limit_pct"]
+        # Use CURRENT equity, not initial balance
+        current_equity = self.paper_engine.balance + sum(
+            p.current_value for p in self.paper_engine.positions.values()
+        )
+        daily_limit = current_equity * self.config["trading"]["daily_loss_limit_pct"]
         if self._daily_loss >= daily_limit:
             self._halted = True
             logger.warning(
@@ -476,6 +497,7 @@ class PolyTrader:
     def print_status(self):
         """Print current bot status."""
         self.paper_engine.print_dashboard()
+        self.attribution.print_report()
         stats = self.paper_engine.get_stats()
         logger.info(
             f"Win rate: {stats.win_rate:.1f}% | "
@@ -483,6 +505,11 @@ class PolyTrader:
             f"Sharpe: {stats.sharpe_ratio:.2f} | "
             f"Halted: {self._halted}"
         )
+
+        # Suggest weight adjustments based on performance
+        suggested = self.attribution.suggest_weights(self.config["signal_weights"])
+        if suggested != self.config["signal_weights"]:
+            logger.info(f"Suggested weight adjustment: {suggested}")
 
 
 def main():

@@ -132,19 +132,28 @@ Consider:
             import json
             result = json.loads(response.choices[0].message.content)
 
-            # Apply account weight to confidence
-            raw_confidence = result.get("confidence", 0.5)
+            # Validate and clamp all values from LLM
+            sentiment = max(-1.0, min(1.0, float(result.get("sentiment_score", 0.0))))
+            raw_confidence = max(0.0, min(1.0, float(result.get("confidence", 0.5))))
             adjusted_confidence = raw_confidence * account_weight
+
+            direction_str = result.get("direction", "neutral")
+            if direction_str not in ("long", "short", "neutral"):
+                direction_str = "neutral"
+
+            urgency_str = result.get("urgency", "hours")
+            if urgency_str not in ("immediate", "hours", "days"):
+                urgency_str = "hours"
 
             return TweetSignal(
                 tweet=tweet,
-                sentiment_score=result.get("sentiment_score", 0.0),
-                direction=SignalDirection(result.get("direction", "neutral")),
-                affected_sectors=result.get("affected_sectors", []),
-                affected_markets=result.get("affected_markets", []),
+                sentiment_score=sentiment,
+                direction=SignalDirection(direction_str),
+                affected_sectors=result.get("affected_sectors", [])[:10],
+                affected_markets=result.get("affected_markets", [])[:10],
                 confidence=adjusted_confidence,
-                reasoning=result.get("reasoning", ""),
-                urgency=result.get("urgency", "hours"),
+                reasoning=str(result.get("reasoning", ""))[:500],
+                urgency=urgency_str,
             )
 
         except Exception as e:

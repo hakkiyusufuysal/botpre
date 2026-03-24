@@ -70,11 +70,12 @@ DEFAULT_CONFIG = {
     },
 
     # === Signal Weights ===
+    # Keys MUST match signal source names exactly
     "signal_weights": {
-        "tweet_sentiment": 0.25,
+        "tweet": 0.25,
         "capitol_trades": 0.30,
         "geopolitical": 0.25,
-        "mirofish_simulation": 0.20,
+        "mirofish": 0.20,
     },
 
     # === Trading ===

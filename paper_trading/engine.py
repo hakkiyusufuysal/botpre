@@ -6,6 +6,7 @@ Tracks portfolio, P&L, and performance metrics.
 import json
 import logging
 import sqlite3
+import statistics as stats_module
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -23,7 +24,7 @@ class Position:
     entry_price: float
     size: float         # Number of shares
     current_price: float = 0.0
-    peak_price: float = 0.0       # Highest price seen (for trailing stop)
+    peak_pnl_pct: float = 0.0    # Highest unrealized P&L % seen (for trailing stop)
     opened_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     signal_source: str = ""
     signal_reasoning: str = ""
@@ -49,11 +50,11 @@ class Position:
         return (self.unrealized_pnl / self.cost_basis) * 100
 
     @property
-    def drawdown_from_peak_pct(self) -> float:
-        """How much price has dropped from its peak."""
-        if self.peak_price == 0:
+    def pnl_drawdown_from_peak(self) -> float:
+        """How much P&L% has dropped from its peak P&L%."""
+        if self.peak_pnl_pct <= 0:
             return 0.0
-        return ((self.peak_price - self.current_price) / self.peak_price) * 100
+        return self.peak_pnl_pct - self.unrealized_pnl_pct
 
 
 @dataclass
@@ -170,7 +171,7 @@ class PaperTradingEngine:
             mid: {
                 "market_id": p.market_id, "market_question": p.market_question,
                 "side": p.side, "entry_price": p.entry_price, "size": p.size,
-                "current_price": p.current_price, "peak_price": p.peak_price,
+                "current_price": p.current_price, "peak_pnl_pct": p.peak_pnl_pct,
                 "opened_at": p.opened_at.isoformat(),
                 "signal_source": p.signal_source,
                 "signal_reasoning": p.signal_reasoning,
@@ -285,46 +286,60 @@ class PaperTradingEngine:
         return trade
 
     def update_prices(self, price_updates: dict[str, float]):
-        """Update current prices and track peak for trailing stop."""
+        """Update current prices and track peak P&L for trailing stop."""
         for market_id, price in price_updates.items():
             if market_id in self.positions:
                 pos = self.positions[market_id]
                 pos.current_price = price
-                if price > pos.peak_price:
-                    pos.peak_price = price
+                # Track peak P&L %
+                if pos.unrealized_pnl_pct > pos.peak_pnl_pct:
+                    pos.peak_pnl_pct = pos.unrealized_pnl_pct
         self._save_state()
 
     def check_auto_exits(
         self,
         stop_loss_pct: float = 15.0,
         take_profit_pct: float = 40.0,
-        trailing_stop_pct: float = 20.0,
+        trailing_stop_drop_pct: float = 15.0,
         trailing_activation_pct: float = 15.0,
     ) -> list[ClosedTrade]:
         """Auto-close positions based on multiple exit conditions.
 
-        Exit conditions:
-        1. Stop-loss: Close if unrealized loss exceeds stop_loss_pct
-        2. Take-profit: Close if unrealized gain exceeds take_profit_pct
-        3. Trailing stop: After gaining trailing_activation_pct, close if
-           price drops trailing_stop_pct from peak
-        4. Near-expiry: Close if market is expiring soon (TODO)
+        Uses DYNAMIC stop-loss/take-profit based on entry price:
+        - Cheap contracts (<$0.20): wider TP (200%), tighter SL (dollar-based)
+        - Mid contracts ($0.30-$0.70): standard SL/TP
+        - Expensive contracts (>$0.80): tighter TP, wider SL
         """
         closed = []
         for market_id, pos in list(self.positions.items()):
             close_reason = None
 
+            # Dynamic SL/TP based on entry price
+            entry = pos.entry_price
+            if entry < 0.20:
+                # Cheap contract: high upside potential
+                effective_sl = max(stop_loss_pct, 30.0)  # Wider SL
+                effective_tp = 200.0  # Let it run
+            elif entry > 0.80:
+                # Expensive contract: limited upside
+                effective_sl = stop_loss_pct
+                effective_tp = min(take_profit_pct, 20.0)  # Take profit sooner
+            else:
+                # Mid-range: standard
+                effective_sl = stop_loss_pct
+                effective_tp = take_profit_pct
+
             # 1. Hard stop-loss
-            if pos.unrealized_pnl_pct <= -stop_loss_pct:
+            if pos.unrealized_pnl_pct <= -effective_sl:
                 close_reason = "stop_loss"
 
             # 2. Take-profit
-            elif pos.unrealized_pnl_pct >= take_profit_pct:
+            elif pos.unrealized_pnl_pct >= effective_tp:
                 close_reason = "take_profit"
 
-            # 3. Trailing stop — only activates after position is in profit
-            elif pos.unrealized_pnl_pct >= trailing_activation_pct:
-                if pos.drawdown_from_peak_pct >= trailing_stop_pct:
+            # 3. Trailing stop: based on P&L drawdown from peak P&L
+            elif pos.peak_pnl_pct >= trailing_activation_pct:
+                if pos.pnl_drawdown_from_peak >= trailing_stop_drop_pct:
                     close_reason = "trailing_stop"
 
             # 4. Price approaching resolution (binary: near 0 or 1)
@@ -360,26 +375,28 @@ class PaperTradingEngine:
         pnls = [t.pnl for t in self.closed_trades]
         total_pnl = sum(pnls)
 
-        # Sharpe ratio (simplified)
-        if len(pnls) > 1:
-            import statistics
-            mean_pnl = statistics.mean(pnls)
-            std_pnl = statistics.stdev(pnls)
-            sharpe = (mean_pnl / std_pnl) * (252 ** 0.5) if std_pnl > 0 else 0.0
+        # Sharpe ratio on percentage returns
+        pnl_pcts = [t.pnl_pct for t in self.closed_trades]
+        if len(pnl_pcts) > 1:
+            mean_ret = stats_module.mean(pnl_pcts)
+            std_ret = stats_module.stdev(pnl_pcts)
+            # Annualize: estimate trades per year from actual data
+            trades_per_year = max(len(pnl_pcts), 1) * 12  # Rough estimate
+            sharpe = (mean_ret / std_ret) * (trades_per_year ** 0.5) if std_ret > 0 else 0.0
         else:
             sharpe = 0.0
 
-        # Max drawdown
-        cumulative = []
-        running = 0.0
+        # Max drawdown relative to equity
+        equity_curve = []
+        equity = self.initial_balance
         for pnl in pnls:
-            running += pnl
-            cumulative.append(running)
-        peak = 0.0
+            equity += pnl
+            equity_curve.append(equity)
+        peak_equity = self.initial_balance
         max_dd = 0.0
-        for val in cumulative:
-            peak = max(peak, val)
-            dd = (peak - val) / max(peak, 1.0)
+        for eq in equity_curve:
+            peak_equity = max(peak_equity, eq)
+            dd = (peak_equity - eq) / peak_equity
             max_dd = max(max_dd, dd)
 
         return PortfolioStats(
@@ -389,8 +406,8 @@ class PaperTradingEngine:
             win_rate=len(wins) / len(self.closed_trades) * 100,
             total_pnl=total_pnl,
             total_pnl_pct=(total_pnl / self.initial_balance) * 100,
-            avg_win=statistics.mean([t.pnl for t in wins]) if wins else 0.0,
-            avg_loss=statistics.mean([t.pnl for t in losses]) if losses else 0.0,
+            avg_win=stats_module.mean([t.pnl for t in wins]) if wins else 0.0,
+            avg_loss=stats_module.mean([t.pnl for t in losses]) if losses else 0.0,
             best_trade=max(pnls),
             worst_trade=min(pnls),
             sharpe_ratio=sharpe,

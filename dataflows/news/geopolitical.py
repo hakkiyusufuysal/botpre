@@ -176,13 +176,22 @@ class GeopoliticalMonitor:
         """Analyze a news item for geopolitical trading signals."""
         text_lower = news.full_text.lower()
 
-        # Quick keyword-based scoring
-        base_impact = 0.0
+        # Keyword-based scoring: use strongest match, not sum (avoids saturation)
+        impacts = []
         sectors = []
         for keyword, info in GEOPOLITICAL_IMPACT.items():
             if keyword in text_lower:
-                base_impact += info["base_impact"]
+                impacts.append(info["base_impact"])
                 sectors.extend(info["sectors"])
+
+        # Use the strongest impact + small bonus for additional matches
+        if not impacts:
+            base_impact = 0.0
+        else:
+            sorted_impacts = sorted(impacts, key=abs, reverse=True)
+            base_impact = sorted_impacts[0]
+            for extra in sorted_impacts[1:3]:  # Up to 2 bonus matches
+                base_impact += extra * 0.15  # 15% of additional matches
 
         # Region multiplier
         multiplier = 1.0
