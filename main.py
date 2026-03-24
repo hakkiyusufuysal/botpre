@@ -38,6 +38,12 @@ from signals.risk_manager import (
 )
 from paper_trading import PaperTradingEngine
 from alerts import TelegramAlert
+from agents import DebateEngine, LLMEnsemble
+from arbitrage import ArbitrageEngine
+from signals.timeframe import MultiTimeframe
+from utils.audit_log import AuditLog
+from utils.dedup import BoundedDedup
+from utils.world_state import WorldState
 
 # Setup logging
 logging.basicConfig(
@@ -101,6 +107,21 @@ class PolyTrader:
         self.resilient_fetcher = ResilientTweetFetcher(
             apify_token=os.environ.get("APIFY_TOKEN"),
         )
+
+        # === AI Agents ===
+        self.debate = DebateEngine(api_key=api_keys.get("openai_api_key"))
+        self.ensemble = LLMEnsemble(openai_api_key=api_keys.get("openai_api_key"))
+        self.arbitrage = ArbitrageEngine(min_spread_pct=5.0)
+
+        # === Signal Analysis ===
+        self.timeframe = MultiTimeframe()
+        self.world_state = WorldState()
+        self.audit_log = AuditLog(log_path="./audit_log.jsonl")
+
+        # === Dedup (persistent, bounded) ===
+        self.tweet_dedup = BoundedDedup(max_size=10_000, db_path="./dedup.db", table="tweets")
+        self.news_dedup = BoundedDedup(max_size=10_000, db_path="./dedup.db", table="news")
+        self.trade_dedup = BoundedDedup(max_size=5_000, db_path="./dedup.db", table="trades")
 
         # === Telegram Alerts ===
         self.telegram = TelegramAlert()
@@ -266,6 +287,14 @@ class PolyTrader:
                     )
                     self.signal_combiner.add_signal(signal)
 
+                    # Update world state
+                    impact = "negative" if analysis.impact_score < 0 else "positive"
+                    for sector in analysis.affected_sectors[:2]:
+                        self.world_state.add_event(news.title[:80], impact, sector)
+
+                    # Update timeframe
+                    self.timeframe.add_signal("geopolitical", direction, abs(analysis.impact_score))
+
                 if news_items:
                     await self._process_signals()
             except Exception as e:
@@ -417,23 +446,33 @@ class PolyTrader:
             await asyncio.sleep(900)  # Every 15 minutes
 
     async def _market_scanner_loop(self):
-        """Periodically scan Polymarket for high-opportunity markets."""
-        logger.info("Market scanner started (runs every 30 min)")
+        """Scan for arbitrage and market opportunities."""
+        logger.info("Market scanner + arbitrage started (runs every 30 min)")
 
-        while True:
+        while not self._shutdown:
             try:
-                # Fetch active markets and look for mispriced ones
-                markets = self.polymarket.get_markets(limit=50, active_only=True)
+                markets = self.polymarket.get_markets(limit=100, active_only=True)
                 logger.info(f"Scanned {len(markets)} active markets")
 
-                # Log some stats
-                high_volume = [m for m in markets if m.volume > 100_000]
-                logger.debug(f"High volume markets (>$100K): {len(high_volume)}")
+                # Arbitrage scan
+                arb_opportunities = await self.arbitrage.scan_all(markets)
+                for opp in arb_opportunities[:3]:  # Top 3
+                    if opp.is_profitable:
+                        logger.info(
+                            f"ARB: {opp.type} | {opp.market_question[:40]} | "
+                            f"spread={opp.spread_pct:.1f}% | profit={opp.expected_profit_pct:.1f}%"
+                        )
+                        await self.telegram.send(
+                            f"💎 <b>ARBITRAGE</b>\n{opp.market_question[:60]}\n"
+                            f"Spread: {opp.spread_pct:.1f}% | Profit: {opp.expected_profit_pct:.1f}%\n"
+                            f"Action: {opp.action}",
+                            silent=True,
+                        )
 
             except Exception as e:
                 logger.error(f"Market scanner error: {e}")
 
-            await asyncio.sleep(1800)  # Every 30 minutes
+            await asyncio.sleep(1800)
 
     # =========================================================
     # SIGNAL PROCESSING — Evaluate and execute
@@ -507,7 +546,7 @@ class PolyTrader:
             await self.telegram.trade_closed(trade.side, trade.market_question, trade.pnl, trade.pnl_pct, "signal_reversal")
 
     async def _execute_entry(self, decision: TradeDecision):
-        """Open a new position."""
+        """Open a new position with debate, ensemble, and timeframe checks."""
         if self._halted:
             return
 
@@ -526,16 +565,91 @@ class PolyTrader:
         market = max(markets, key=lambda m: m.liquidity)
         logger.info(f"Matched: {market.question} (liquidity: ${market.liquidity:,.0f})")
 
+        # === TIMEFRAME CHECK ===
+        tf_mult = self.timeframe.get_confidence_multiplier()
+        if tf_mult < 0.7:
+            logger.info(f"Timeframe conflict (mult={tf_mult:.1f}), reducing confidence")
+
+        # === LLM ENSEMBLE FORECAST ===
+        ensemble_prob = 0.0
+        try:
+            forecast = await self.ensemble.forecast(
+                market.question, market.outcome_prices[0] if market.outcome_prices else 0.5,
+                context=self.world_state.get_summary(),
+            )
+            ensemble_prob = forecast.ensemble_probability
+            if not forecast.has_edge:
+                logger.info(f"Ensemble sees no edge (prob={ensemble_prob:.2f} vs market={forecast.market_price:.2f})")
+                self.audit_log.log_signal_rejected(
+                    market_question=market.question,
+                    combined_score=decision.combined_score,
+                    ensemble_prob=ensemble_prob,
+                    extra={"reason": "ensemble_no_edge"},
+                )
+                return
+        except Exception as e:
+            logger.warning(f"Ensemble forecast failed: {e}")
+
+        # === DEBATE (for high-value trades) ===
+        debate_verdict = ""
+        debate_size_mult = 1.0
+        total_value = self.paper_engine.balance
+        preliminary_amount = total_value * 0.03  # Rough estimate
+
+        if preliminary_amount > 100:  # Only debate trades > $100
+            try:
+                result = self.debate.debate(
+                    market_question=market.question,
+                    market_price=market.outcome_prices[0] if market.outcome_prices else 0.5,
+                    signal_direction=decision.action.value,
+                    signal_score=decision.combined_score,
+                    signal_sources=", ".join(s.source for s in decision.signals_used),
+                    signal_reasoning=decision.reasoning[:300],
+                    current_context=self.world_state.get_summary(),
+                )
+                debate_verdict = result.final_verdict
+                debate_size_mult = result.suggested_size_mult
+
+                if result.final_verdict in ("hold", "sell", "strong_sell") and decision.action == TradeAction.LONG:
+                    logger.info(f"Debate rejected LONG: {result.judge_reasoning}")
+                    self.audit_log.log_debate(
+                        market_question=market.question, debate_verdict=debate_verdict,
+                        extra={"reasoning": result.judge_reasoning, "action": "rejected"},
+                    )
+                    return
+                if result.final_verdict in ("hold", "buy", "strong_buy") and decision.action == TradeAction.SHORT:
+                    logger.info(f"Debate rejected SHORT: {result.judge_reasoning}")
+                    self.audit_log.log_debate(
+                        market_question=market.question, debate_verdict=debate_verdict,
+                        extra={"reasoning": result.judge_reasoning, "action": "rejected"},
+                    )
+                    return
+
+                self.audit_log.log_debate(
+                    market_question=market.question, debate_verdict=debate_verdict,
+                    confidence=result.confidence,
+                    extra={"reasoning": result.judge_reasoning, "action": "approved"},
+                )
+            except Exception as e:
+                logger.warning(f"Debate failed: {e}")
+
         # Calculate position size using proper Kelly with market price
         from dataflows.polymarket.client import PolymarketClient as PMC
         market_price = market.outcome_prices[0] if decision.action == TradeAction.LONG else (
             market.outcome_prices[1] if len(market.outcome_prices) > 1 else 0.5
         )
-        # Our estimated probability: scale combined_score to probability
-        estimated_prob = 0.5 + decision.combined_score / 2  # Map [-1,1] → [0,1]
-        if decision.action == TradeAction.SHORT:
-            estimated_prob = 1 - estimated_prob  # Flip for NO side
-            market_price = 1 - market_price
+
+        # Use ensemble probability if available, otherwise signal-based estimate
+        if ensemble_prob > 0:
+            estimated_prob = ensemble_prob
+            if decision.action == TradeAction.SHORT:
+                estimated_prob = 1 - estimated_prob
+                market_price = 1 - market_price
+        else:
+            estimated_prob = 0.5 + decision.combined_score / 2
+            if decision.action == TradeAction.SHORT:
+                estimated_prob = 1 - estimated_prob
+                market_price = 1 - market_price
 
         kelly_pct = PMC.kelly_size(estimated_prob, market_price, fraction=0.25)
         total_value = self.paper_engine.balance
@@ -546,6 +660,8 @@ class PolyTrader:
         # Apply risk multipliers
         amount *= self.regime.position_size_multiplier       # Regime adjustment
         amount *= self.drawdown.size_multiplier              # Drawdown recovery
+        amount *= tf_mult                                    # Timeframe alignment
+        amount *= debate_size_mult                           # Debate adjustment
         vol_mult = self.volatility.get_size_multiplier(token_id)
         amount *= vol_mult                                   # Volatility adjustment
 
@@ -612,6 +728,20 @@ class PolyTrader:
             sectors=sectors,
             keywords=keywords,
         )
+
+        # Audit log
+        self.audit_log.log_trade_open(
+            market_question=market.question, market_id=token_id, side=side,
+            price=price, amount=amount, signals=decision.signals_used,
+            combined_score=decision.combined_score, confidence=decision.confidence,
+            kelly_pct=kelly_pct, regime=self.regime.regime,
+            in_recovery=self.drawdown.in_recovery,
+            debate_verdict=debate_verdict, ensemble_prob=ensemble_prob,
+        )
+
+        # Update timeframe tracker
+        for sig in decision.signals_used:
+            self.timeframe.add_signal(sig.source, sig.direction, sig.strength)
 
         # Telegram alert
         await self.telegram.trade_opened(

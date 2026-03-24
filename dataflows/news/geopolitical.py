@@ -230,7 +230,7 @@ Title: {news.title}
 Description: {news.description}
 Source: {news.source}
 
-Current context: Iran-US military conflict ongoing, Strait of Hormuz disrupted.
+Analyze based on current events and your knowledge. Consider all angles.
 
 Respond in JSON:
 {{
