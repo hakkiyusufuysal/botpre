@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PolyTrader Dashboard</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1117; color: #e4e4e7; }
+.header { background: #16181d; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2a2d35; }
+.header h1 { font-size: 20px; color: #fff; }
+.header h1 span { color: #22c55e; }
+.status-badge { padding: 4px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; }
+.status-running { background: #166534; color: #4ade80; }
+.status-halted { background: #7f1d1d; color: #f87171; }
+.status-error { background: #78350f; color: #fbbf24; }
+.status-offline { background: #374151; color: #9ca3af; }
+.container { max-width: 1400px; margin: 0 auto; padding: 16px; }
+
+/* Kartlar */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: #16181d; border-radius: 10px; padding: 16px; border: 1px solid #2a2d35; }
+.card-label { font-size: 12px; color: #71717a; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+.card-value { font-size: 24px; font-weight: 700; }
+.card-sub { font-size: 12px; color: #71717a; margin-top: 2px; }
+.positive { color: #4ade80; }
+.negative { color: #f87171; }
+.neutral { color: #a1a1aa; }
+
+/* Sinyal Sagligi */
+.health-panel { background: #16181d; border-radius: 10px; padding: 16px; border: 1px solid #2a2d35; margin-bottom: 16px; }
+.health-panel h3 { font-size: 14px; margin-bottom: 12px; color: #a1a1aa; }
+.health-grid { display: flex; gap: 12px; flex-wrap: wrap; }
+.health-item { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: #1e2028; border-radius: 8px; }
+.health-dot { width: 10px; height: 10px; border-radius: 50%; }
+.dot-green { background: #4ade80; box-shadow: 0 0 6px #4ade8088; }
+.dot-yellow { background: #fbbf24; box-shadow: 0 0 6px #fbbf2488; }
+.dot-red { background: #f87171; box-shadow: 0 0 6px #f8717188; animation: pulse 1.5s infinite; }
+@keyframes pulse { 50% { opacity: 0.5; } }
+.health-name { font-size: 13px; color: #d4d4d8; }
+.health-detail { font-size: 11px; color: #71717a; }
+
+/* Risk Panel */
+.risk-panel { background: #16181d; border-radius: 10px; padding: 16px; border: 1px solid #2a2d35; margin-bottom: 16px; }
+.risk-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.risk-item { flex: 1; min-width: 200px; }
+.risk-label { font-size: 12px; color: #71717a; margin-bottom: 4px; }
+.risk-value { font-size: 16px; font-weight: 600; }
+.regime-badge { display: inline-block; padding: 3px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+.regime-calm { background: #1e3a5f; color: #60a5fa; }
+.regime-volatile { background: #78350f; color: #fbbf24; }
+.regime-trending_up { background: #166534; color: #4ade80; }
+.regime-trending_down { background: #7f1d1d; color: #f87171; }
+.dd-bar { height: 8px; background: #27272a; border-radius: 4px; margin-top: 4px; overflow: hidden; }
+.dd-fill { height: 100%; border-radius: 4px; transition: width 0.5s; }
+
+/* Grid 2 kolon */
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+@media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+/* Tablolar */
+.panel { background: #16181d; border-radius: 10px; padding: 16px; border: 1px solid #2a2d35; margin-bottom: 16px; }
+.panel h3 { font-size: 14px; margin-bottom: 12px; color: #a1a1aa; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; padding: 8px 10px; color: #71717a; border-bottom: 1px solid #27272a; font-size: 11px; text-transform: uppercase; }
+td { padding: 8px 10px; border-bottom: 1px solid #1e2028; }
+tr:hover { background: #1e2028; }
+.side-yes { color: #4ade80; font-weight: 600; }
+.side-no { color: #f87171; font-weight: 600; }
+
+/* Hata Logu */
+.error-panel { background: #16181d; border-radius: 10px; padding: 16px; border: 1px solid #7f1d1d; margin-bottom: 16px; }
+.error-item { padding: 8px; margin-bottom: 4px; border-radius: 6px; font-size: 12px; }
+.error-item.error { background: #450a0a; border-left: 3px solid #f87171; }
+.error-item.warning { background: #422006; border-left: 3px solid #fbbf24; }
+.error-time { color: #71717a; margin-right: 8px; }
+.error-source { color: #fbbf24; font-weight: 600; margin-right: 8px; }
+
+/* Son guncelleme */
+.footer { text-align: center; padding: 8px; color: #52525b; font-size: 11px; }
+
+/* Signal list */
+.signal-item { padding: 8px; margin-bottom: 4px; background: #1e2028; border-radius: 6px; font-size: 12px; }
+.signal-source { font-weight: 600; color: #60a5fa; }
+.signal-long { color: #4ade80; }
+.signal-short { color: #f87171; }
+</style>
+</head>
+<body>
+
+<div class="header">
+    <h1><span>Poly</span>Trader Dashboard</h1>
+    <div>
+        <span id="bot-status" class="status-badge status-offline">Baglaniyor...</span>
+        <span id="mode-badge" class="status-badge" style="margin-left:8px;background:#1e3a5f;color:#60a5fa">PAPER</span>
+    </div>
+</div>
+
+<div class="container">
+    <!-- Kartlar -->
+    <div class="cards">
+        <div class="card">
+            <div class="card-label">Bakiye</div>
+            <div class="card-value" id="balance">$0</div>
+        </div>
+        <div class="card">
+            <div class="card-label">Portfoy Degeri</div>
+            <div class="card-value" id="equity">$0</div>
+        </div>
+        <div class="card">
+            <div class="card-label">Toplam P&L</div>
+            <div class="card-value" id="total-pnl">$0</div>
+            <div class="card-sub" id="total-pnl-pct">0%</div>
+        </div>
+        <div class="card">
+            <div class="card-label">Win Rate</div>
+            <div class="card-value" id="win-rate">0%</div>
+            <div class="card-sub" id="trade-count">0 trade</div>
+        </div>
+        <div class="card">
+            <div class="card-label">Max Drawdown</div>
+            <div class="card-value" id="max-dd">0%</div>
+        </div>
+        <div class="card">
+            <div class="card-label">Acik Pozisyon</div>
+            <div class="card-value" id="open-pos">0</div>
+        </div>
+    </div>
+
+    <!-- Sinyal Sagligi -->
+    <div class="health-panel">
+        <h3>SINYAL KAYNAKLARI SAGLIGI</h3>
+        <div class="health-grid" id="health-grid">
+            <div class="health-item"><div class="health-dot dot-green"></div><div><div class="health-name">Yukleniyor...</div></div></div>
+        </div>
+    </div>
+
+    <!-- Risk Paneli -->
+    <div class="risk-panel">
+        <h3>RISK YONETIMI</h3>
+        <div class="risk-row">
+            <div class="risk-item">
+                <div class="risk-label">Market Rejimi</div>
+                <div class="risk-value"><span id="regime" class="regime-badge regime-calm">CALM</span></div>
+            </div>
+            <div class="risk-item">
+                <div class="risk-label">Drawdown</div>
+                <div class="risk-value" id="drawdown">0%</div>
+                <div class="dd-bar"><div class="dd-fill" id="dd-fill" style="width:0%;background:#4ade80"></div></div>
+            </div>
+            <div class="risk-item">
+                <div class="risk-label">Recovery Mode</div>
+                <div class="risk-value" id="recovery">Kapalı</div>
+            </div>
+            <div class="risk-item">
+                <div class="risk-label">Gunluk Kayip</div>
+                <div class="risk-value" id="daily-loss">$0</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pozisyonlar + Trades -->
+    <div class="grid-2">
+        <div class="panel">
+            <h3>ACIK POZISYONLAR <span id="pos-count" style="color:#4ade80"></span></h3>
+            <div style="overflow-x:auto">
+            <table>
+                <thead><tr><th>Market</th><th>Yon</th><th>Giris</th><th>Simdi</th><th>P&L</th><th>P&L%</th><th>Sure</th></tr></thead>
+                <tbody id="positions-body"><tr><td colspan="7" style="color:#71717a">Pozisyon yok</td></tr></tbody>
+            </table>
+            </div>
+        </div>
+        <div class="panel">
+            <h3>SON TRADE'LER</h3>
+            <div style="overflow-x:auto">
+            <table>
+                <thead><tr><th>Market</th><th>Yon</th><th>P&L</th><th>P&L%</th><th>Sebep</th><th>Sure</th></tr></thead>
+                <tbody id="trades-body"><tr><td colspan="6" style="color:#71717a">Trade yok</td></tr></tbody>
+            </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sinyaller + Hatalar -->
+    <div class="grid-2">
+        <div class="panel">
+            <h3>SON SINYALLER & KARARLAR</h3>
+            <div id="signals-list" style="max-height:300px;overflow-y:auto">
+                <div style="color:#71717a;font-size:13px">Sinyal bekleniyor...</div>
+            </div>
+        </div>
+        <div class="error-panel">
+            <h3 style="color:#f87171">HATA LOGU</h3>
+            <div id="errors-list" style="max-height:300px;overflow-y:auto">
+                <div style="color:#71717a;font-size:13px">Hata yok</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="footer">
+    <span id="last-update">Son guncelleme: -</span>
+</div>
+
+<script>
+let ws = null;
+const API = '';
+
+function fmt$(v) { return v >= 0 ? `$${v.toFixed(2)}` : `-$${Math.abs(v).toFixed(2)}`; }
+function pnlClass(v) { return v >= 0 ? 'positive' : 'negative'; }
+function timeAgo(h) { return h < 1 ? `${Math.round(h*60)}d` : h < 24 ? `${h.toFixed(0)}s` : `${(h/24).toFixed(1)}g`; }
+
+function updateStatus(s) {
+    if (!s || s.error) {
+        document.getElementById('bot-status').className = 'status-badge status-offline';
+        document.getElementById('bot-status').textContent = 'Baglanti Yok';
+        return;
+    }
+
+    // Status badge
+    const badge = document.getElementById('bot-status');
+    if (s.halted) { badge.className = 'status-badge status-halted'; badge.textContent = 'DURDU'; }
+    else if (s.in_recovery) { badge.className = 'status-badge status-error'; badge.textContent = 'RECOVERY'; }
+    else { badge.className = 'status-badge status-running'; badge.textContent = 'CALISIYOR'; }
+
+    // Mode
+    const mode = document.getElementById('mode-badge');
+    mode.textContent = s.live_mode ? 'LIVE' : 'PAPER';
+    mode.style.background = s.live_mode ? '#7f1d1d' : '#1e3a5f';
+    mode.style.color = s.live_mode ? '#f87171' : '#60a5fa';
+
+    // Cards
+    document.getElementById('balance').textContent = `$${s.balance.toLocaleString()}`;
+    document.getElementById('equity').textContent = `$${s.equity.toLocaleString()}`;
+    const pnl = document.getElementById('total-pnl');
+    pnl.textContent = fmt$(s.total_pnl);
+    pnl.className = `card-value ${pnlClass(s.total_pnl)}`;
+    document.getElementById('total-pnl-pct').textContent = `${s.total_pnl_pct >= 0 ? '+' : ''}${s.total_pnl_pct}%`;
+    document.getElementById('total-pnl-pct').className = `card-sub ${pnlClass(s.total_pnl_pct)}`;
+    document.getElementById('win-rate').textContent = `${s.win_rate}%`;
+    document.getElementById('trade-count').textContent = `${s.total_trades} trade (${s.winning_trades}W/${s.losing_trades}L)`;
+    document.getElementById('max-dd').textContent = `${s.max_drawdown}%`;
+    document.getElementById('max-dd').className = `card-value ${s.max_drawdown > 10 ? 'negative' : 'neutral'}`;
+    document.getElementById('open-pos').textContent = s.open_positions;
+
+    // Risk
+    const reg = document.getElementById('regime');
+    reg.textContent = s.regime.toUpperCase();
+    reg.className = `regime-badge regime-${s.regime}`;
+    document.getElementById('drawdown').textContent = `${s.drawdown_pct}%`;
+    document.getElementById('drawdown').className = `risk-value ${s.drawdown_pct > 10 ? 'negative' : s.drawdown_pct > 5 ? 'neutral' : 'positive'}`;
+    const ddFill = document.getElementById('dd-fill');
+    ddFill.style.width = `${Math.min(100, s.drawdown_pct * 4)}%`;
+    ddFill.style.background = s.drawdown_pct > 15 ? '#f87171' : s.drawdown_pct > 10 ? '#fbbf24' : '#4ade80';
+    document.getElementById('recovery').textContent = s.in_recovery ? 'AKTIF' : 'Kapali';
+    document.getElementById('recovery').className = `risk-value ${s.in_recovery ? 'negative' : 'positive'}`;
+    document.getElementById('daily-loss').textContent = fmt$(s.daily_loss);
+    document.getElementById('daily-loss').className = `risk-value ${s.daily_loss < -50 ? 'negative' : 'neutral'}`;
+
+    document.getElementById('last-update').textContent = `Son guncelleme: ${new Date().toLocaleTimeString('tr-TR')}`;
+}
+
+function updatePositions(positions) {
+    const body = document.getElementById('positions-body');
+    document.getElementById('pos-count').textContent = positions.length > 0 ? `(${positions.length})` : '';
+    if (!positions.length) { body.innerHTML = '<tr><td colspan="7" style="color:#71717a">Pozisyon yok</td></tr>'; return; }
+    body.innerHTML = positions.map(p => `<tr>
+        <td title="${p.question}">${p.question.substring(0,35)}${p.question.length>35?'...':''}</td>
+        <td class="side-${p.side.toLowerCase()}">${p.side}</td>
+        <td>$${p.entry_price.toFixed(3)}</td>
+        <td>$${p.current_price.toFixed(3)}</td>
+        <td class="${pnlClass(p.pnl)}">${fmt$(p.pnl)}</td>
+        <td class="${pnlClass(p.pnl_pct)}">${p.pnl_pct > 0 ? '+' : ''}${p.pnl_pct}%</td>
+        <td>${timeAgo(p.hold_hours)}</td>
+    </tr>`).join('');
+}
+
+function updateHealth(health) {
+    const grid = document.getElementById('health-grid');
+    if (!health || !health.sources) return;
+    const sources = health.sources;
+    const names = { twitter: 'Twitter', geopolitical: 'Jeopolitik Haber', capitol_trades: 'Capitol Trades', financial_data: 'Finansal Veri', cross_sentiment: 'Sentiment' };
+    grid.innerHTML = Object.entries(names).map(([key, label]) => {
+        const src = sources[key] || {};
+        let dot = 'dot-green', detail = 'Normal';
+        if (src.status === 'down' || src.consecutive_failures >= 5) { dot = 'dot-red'; detail = `${src.consecutive_failures || '?'} hata`; }
+        else if (src.status === 'degraded' || src.consecutive_failures >= 2) { dot = 'dot-yellow'; detail = 'Yavaslamis'; }
+        else if (src.status === 'unknown') { dot = 'dot-yellow'; detail = 'Bilinmiyor'; }
+        return `<div class="health-item"><div class="health-dot ${dot}"></div><div><div class="health-name">${label}</div><div class="health-detail">${detail}</div></div></div>`;
+    }).join('');
+}
+
+function updateErrors(errors) {
+    const list = document.getElementById('errors-list');
+    if (!errors || !errors.length) { list.innerHTML = '<div style="color:#4ade80;font-size:13px">Hata yok ✓</div>'; return; }
+    list.innerHTML = errors.slice(-20).reverse().map(e => {
+        const t = new Date(e.timestamp).toLocaleTimeString('tr-TR');
+        return `<div class="error-item ${e.level}"><span class="error-time">${t}</span><span class="error-source">[${e.source}]</span>${e.message}</div>`;
+    }).join('');
+}
+
+// Fetch ile guncelle (WebSocket yoksa fallback)
+async function fetchAll() {
+    try {
+        const [status, positions, health, errors] = await Promise.all([
+            fetch(API + '/api/status').then(r => r.json()),
+            fetch(API + '/api/positions').then(r => r.json()),
+            fetch(API + '/api/health').then(r => r.json()),
+            fetch(API + '/api/errors').then(r => r.json()),
+        ]);
+        updateStatus(status);
+        updatePositions(positions);
+        updateHealth(health);
+        updateErrors(errors);
+
+        // Sinyaller ayri cek
+        const signals = await fetch(API + '/api/signals').then(r => r.json());
+        const sList = document.getElementById('signals-list');
+        if (signals.decisions && signals.decisions.length) {
+            sList.innerHTML = signals.decisions.slice(0, 15).map(d => {
+                const dir = d.action.includes('long') || d.action.includes('LONG') ? 'long' : 'short';
+                return `<div class="signal-item">
+                    <span class="signal-source">${d.action}</span>
+                    <span class="signal-${dir}" style="margin-left:8px">${d.market}</span>
+                    <span style="color:#71717a;margin-left:8px">score:${d.score} | conf:${d.confidence}</span>
+                    <div style="color:#52525b;margin-top:2px;font-size:11px">${d.reasoning.substring(0,100)}</div>
+                </div>`;
+            }).join('');
+        }
+
+        // Trades
+        const trades = await fetch(API + '/api/trades').then(r => r.json());
+        const tBody = document.getElementById('trades-body');
+        if (trades.length) {
+            tBody.innerHTML = trades.slice(0, 20).map(t => `<tr>
+                <td title="${t.question}">${t.question.substring(0,30)}${t.question.length>30?'...':''}</td>
+                <td class="side-${t.side.toLowerCase()}">${t.side}</td>
+                <td class="${pnlClass(t.pnl)}">${fmt$(t.pnl)}</td>
+                <td class="${pnlClass(t.pnl_pct)}">${t.pnl_pct > 0 ? '+' : ''}${t.pnl_pct}%</td>
+                <td>${t.reason}</td>
+                <td>${timeAgo(t.hold_hours)}</td>
+            </tr>`).join('');
+        }
+    } catch(e) {
+        document.getElementById('bot-status').className = 'status-badge status-offline';
+        document.getElementById('bot-status').textContent = 'Baglanti Yok';
+    }
+}
+
+// WebSocket dene, basarisiz olursa polling
+function connectWS() {
+    try {
+        ws = new WebSocket(`ws://${location.host}/ws`);
+        ws.onmessage = (e) => {
+            const data = JSON.parse(e.data);
+            if (data.type === 'update') {
+                updateStatus(data.status);
+                updatePositions(data.positions);
+                updateHealth(data.health);
+                updateErrors(data.errors);
+            }
+        };
+        ws.onclose = () => { setTimeout(connectWS, 5000); };
+        ws.onerror = () => { ws.close(); };
+    } catch(e) { /* fallback to polling */ }
+}
+
+// Baslat
+fetchAll();
+setInterval(fetchAll, 5000);
+connectWS();
+</script>
+</body>
+</html>

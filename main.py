@@ -906,10 +906,12 @@ class PolyTrader:
 def main():
     parser = argparse.ArgumentParser(description="PolyTrader — Fully Autonomous Prediction Market Bot")
     parser.add_argument("--live", action="store_true", help="Run in live trading mode")
-    parser.add_argument("--dashboard", action="store_true", help="Show dashboard only")
+    parser.add_argument("--dashboard", action="store_true", help="Show dashboard and run bot with web UI")
+    parser.add_argument("--dashboard-only", action="store_true", help="Show text dashboard only (no web)")
+    parser.add_argument("--port", type=int, default=8501, help="Dashboard port (default: 8501)")
     args = parser.parse_args()
 
-    if args.dashboard:
+    if args.dashboard_only:
         engine = PaperTradingEngine(
             initial_balance=DEFAULT_CONFIG["paper_trading"]["initial_balance"],
             db_path=DEFAULT_CONFIG["paper_trading"]["db_path"],
@@ -925,6 +927,26 @@ def main():
             return
 
     trader = PolyTrader(live_mode=args.live)
+
+    # Web dashboard baslat
+    if args.dashboard:
+        try:
+            from dashboard.server import start_dashboard, set_health_monitor
+            from dashboard.health_monitor import HealthMonitor
+
+            # Health monitor olustur
+            health_monitor = HealthMonitor(telegram_alert=trader.telegram)
+            set_health_monitor(health_monitor)
+            trader._health_monitor = health_monitor
+
+            # Web server baslat
+            start_dashboard(trader, port=args.port)
+            logger.info(f"Web Dashboard: http://localhost:{args.port}")
+        except ImportError as e:
+            logger.warning(f"Dashboard baslatilamadi (pip install fastapi uvicorn jinja2): {e}")
+        except Exception as e:
+            logger.error(f"Dashboard hatasi: {e}")
+
     asyncio.run(trader.run())
 
 
